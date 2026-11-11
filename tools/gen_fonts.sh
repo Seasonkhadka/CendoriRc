@@ -15,7 +15,7 @@ cd "$(dirname "$0")/.."
 
 OUT_DIR="src/ui/fonts"
 FONTS_DIR="${WINDIR:-/c/Windows}/Fonts"
-ASCII="0x20-0x7E,0xB0,0xB3,0xB5,0xB7,0x2082"   # printable ASCII + ° ³ µ · ₂ (µg/m³, CO₂)
+ASCII="0x20-0x7E,0xB0,0xB3,0xB5,0xB7,0x2082,0x25B2,0x25B6,0x25BC,0x25C0"   # printable ASCII + ° ³ µ · ₂ (µg/m³, CO₂) + ▲ ▶ ▼ ◀ (key hints)
 
 # Every Hangul syllable that appears in src/ui (labels + status strings).
 # Re-extract after adding Korean: python -c "..." or just add the new 0xXXXX.

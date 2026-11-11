@@ -921,16 +921,18 @@ void build_filter_panel(lv_obj_t *parent) {
   }
   const char *hours = tr("시간", "h");
 
-  lv_obj_t *top_row = make_row(parent, LV_PCT(100), s_acMenu ? 180 : 190, 20);
+  const bool tabs = s_acMenu;  // tab row above: 40 px less for the rest
+  const lv_coord_t ringSz = tabs ? 150 : 180;
+  lv_obj_t *top_row = make_row(parent, LV_PCT(100), tabs ? 156 : 190, 20);
   lv_obj_set_flex_grow(top_row, 0);
 
   // Full-circle percentage ring (no gap, unlike the gauges elsewhere).
   lv_obj_t *gauge = make_plain(top_row);
-  lv_obj_set_size(gauge, 180, 180);
+  lv_obj_set_size(gauge, ringSz, ringSz);
 
   lv_obj_t *ring = lv_arc_create(gauge);
   lv_obj_remove_style_all(ring);
-  lv_obj_set_size(ring, 180, 180);
+  lv_obj_set_size(ring, ringSz, ringSz);
   lv_obj_center(ring);
   lv_obj_clear_flag(ring, LV_OBJ_FLAG_CLICKABLE);
   lv_arc_set_bg_angles(ring, 0, 360);
@@ -991,7 +993,7 @@ void build_filter_panel(lv_obj_t *parent) {
   lv_obj_set_size(reset_btn, LV_PCT(100), 52);
   lv_obj_set_style_radius(reset_btn, LV_RADIUS_CIRCLE, 0);
   lv_obj_set_flex_align(reset_btn, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-  apply_focus_frame(reset_btn, true);
+  apply_focus_frame(reset_btn, !tabs || s_panel_row == 1);
   lv_obj_t *reset_row = make_row(reset_btn, LV_SIZE_CONTENT, LV_SIZE_CONTENT, 8);
   ui_icons::refresh(reset_row, 20, c(TEXT_PRIMARY));
   char reset_buf[48];

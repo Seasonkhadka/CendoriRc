@@ -22,7 +22,7 @@ lv_obj_t *s_aqi_temp_label = nullptr;
 lv_obj_t *s_aqi_rh_label = nullptr;
 
 lv_obj_t *s_fan_segs[6] = {};  // single fan gauge (kFanSegs)
-lv_obj_t *s_fan_level_label = nullptr;
+lv_obj_t *s_fan_lvl[3] = {};  // 약 / 중 / 강 markers around the ring, current one lit
 lv_obj_t *s_vsp_supply_label = nullptr;
 lv_obj_t *s_vsp_exhaust_label = nullptr;
 lv_obj_t *s_reservation_label = nullptr;
@@ -206,7 +206,7 @@ lv_obj_t *build_vsp_col(lv_obj_t *parent, const char *tag, lv_obj_t **out_value)
 }
 
 lv_obj_t *build_fan_diagram(lv_obj_t *parent) {
-  lv_obj_t *row = make_row(parent, LV_PCT(100), 170, 4);
+  lv_obj_t *row = make_row(parent, LV_PCT(100), 170, 16);
   lv_obj_set_flex_align(row, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
 
   build_vsp_col(row, tr("급기", "Supply"), &s_vsp_supply_label);
@@ -222,16 +222,14 @@ lv_obj_t *build_fan_diagram(lv_obj_t *parent) {
   lv_obj_t *icon = lv_obj_get_child(wrapper, lv_obj_get_child_cnt(wrapper) - 1);
   lv_obj_center(icon);
 
-  make_label(wrapper, tr("약", "Low"), &ui_font_xs, TEXT_DIM);
-  lv_obj_t *weak = lv_obj_get_child(wrapper, lv_obj_get_child_cnt(wrapper) - 1);
-  lv_obj_align(weak, LV_ALIGN_LEFT_MID, 0, 12);
-
-  s_fan_level_label = make_label(wrapper, tr("중", "Mid"), &ui_font_xs, TEXT_DIM);
-  lv_obj_align(s_fan_level_label, LV_ALIGN_TOP_MID, 0, -2);
-
-  make_label(wrapper, tr("강", "H"), &ui_font_xs, TEXT_DIM);
-  lv_obj_t *strong = lv_obj_get_child(wrapper, lv_obj_get_child_cnt(wrapper) - 1);
-  lv_obj_align(strong, LV_ALIGN_RIGHT_MID, 0, 12);
+  // Fixed level markers just outside the ring (low left, mid top, high
+  // right); set_fan_level() lights the current one.
+  s_fan_lvl[0] = make_label(wrapper, tr("약", "Low"), &ui_font_xs, TEXT_DIM);
+  lv_obj_align(s_fan_lvl[0], LV_ALIGN_LEFT_MID, -14, 0);
+  s_fan_lvl[1] = make_label(wrapper, tr("중", "Mid"), &ui_font_xs, TEXT_DIM);
+  lv_obj_align(s_fan_lvl[1], LV_ALIGN_TOP_MID, 0, -20);
+  s_fan_lvl[2] = make_label(wrapper, tr("강", "High"), &ui_font_xs, TEXT_DIM);
+  lv_obj_align(s_fan_lvl[2], LV_ALIGN_RIGHT_MID, 14, 0);
 
   build_vsp_col(row, tr("배기", "Exhaust"), &s_vsp_exhaust_label);
 
@@ -334,11 +332,14 @@ void set_mode_badge(const char *text) {
 }
 
 void set_fan_level(int level) {
-  static const char *names[4] = {"정지", "약", "중", "강"};
-  static const char *namesEn[4] = {"Off", "Low", "Mid", "High"};
   if (level < 0 || level > 3) return;
   light_segments(s_fan_segs, segments_for_pct(level * 100 / 3));
-  if (s_fan_level_label) lv_label_set_text(s_fan_level_label, tr(names[level], namesEn[level]));
+  for (int i = 0; i < 3; i++) {
+    if (!s_fan_lvl[i]) continue;
+    const bool lit = level == i + 1;
+    lv_obj_set_style_text_color(s_fan_lvl[i], c(lit ? ACCENT_CYAN : TEXT_DIM), 0);
+    lv_obj_set_style_text_font(s_fan_lvl[i], lit ? &ui_font_sm : &ui_font_xs, 0);
+  }
 }
 
 void set_fan_vsp(int supply_units, int exhaust_units) {
