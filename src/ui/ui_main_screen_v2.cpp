@@ -94,8 +94,49 @@ float trend_value(float hour) {
   return v;
 }
 
+lv_obj_t *s_trend_card = nullptr;
+lv_obj_t *s_home_row = nullptr;   // dashboard B's middle row
+lv_obj_t *s_trend_bubble = nullptr;
+lv_point_t *s_trend_pts[kSamples - 1] = {};
+
+// Places the curve, fill, marker and tooltip for a plot of width plotW
+// (350 at home on dashboard B, narrower when docked in the AC dashboard).
+void layout_trend(lv_coord_t plotW) {
+  lv_coord_t xs[kSamples], ys[kSamples];
+  for (int i = 0; i < kSamples; i++) {
+    float hour = (float)i * 24.0f / (kSamples - 1);
+    xs[i] = (lv_coord_t)((float)i * plotW / (kSamples - 1));
+    ys[i] = kPlotH - (lv_coord_t)(trend_value(hour) * kPlotH);
+  }
+  const lv_coord_t col_w = plotW / (kSamples - 1) + 2;
+  for (int i = 0; i < kSamples; i++) {
+    if (!s_trend_fill[i]) continue;
+    lv_coord_t h = kPlotH - ys[i];
+    if (h < 2) h = 2;
+    lv_obj_set_size(s_trend_fill[i], col_w, h);
+    lv_obj_set_pos(s_trend_fill[i], xs[i] - col_w / 2, kPlotH - h);
+  }
+  for (int i = 1; i < kSamples; i++) {
+    if (!s_trend_line[i - 1] || !s_trend_pts[i - 1]) continue;
+    s_trend_pts[i - 1][0] = {xs[i - 1], ys[i - 1]};
+    s_trend_pts[i - 1][1] = {xs[i], ys[i]};
+    lv_line_set_points(s_trend_line[i - 1], s_trend_pts[i - 1], 2);
+  }
+  const lv_coord_t ex = xs[kSamples - 1], ey = ys[kSamples - 1];
+  if (s_trend_dot) lv_obj_set_pos(s_trend_dot, ex - 5, ey - 5);
+  if (s_trend_bubble) {
+    lv_coord_t by = ey - 62, bx = ex - 95;
+    if (by < 0) by = 0;
+    if (bx < 0) bx = 0;
+    lv_obj_set_pos(s_trend_bubble, bx, by);
+  }
+  if (s_trend_dot) lv_obj_set_width(lv_obj_get_parent(s_trend_dot), plotW);
+}
+
 void build_trend_card(lv_obj_t *parent) {
   lv_obj_t *card = make_card(parent, CARD_BG);
+  s_trend_card = card;
+  s_home_row = parent;
   lv_obj_set_size(card, LV_PCT(100), LV_PCT(100));
   lv_obj_set_flex_grow(card, 1);
   lv_obj_set_style_pad_all(card, 14, 0);
@@ -109,16 +150,6 @@ void build_trend_card(lv_obj_t *parent) {
   make_label(header, "/", &ui_font_md, TEXT_DIM);
   s_aqi_status_label = make_label(header, "-", &ui_font_md, AQI_NONE);
 
-  // Precompute the curve once - reused for the fill columns, the stroke
-  // segments and the endpoint marker.
-  lv_coord_t xs[kSamples], ys[kSamples];
-  for (int i = 0; i < kSamples; i++) {
-    float hour = (float)i * 24.0f / (kSamples - 1);
-    float v = trend_value(hour);
-    xs[i] = (lv_coord_t)((float)i * kPlotW / (kSamples - 1));
-    ys[i] = kPlotH - (lv_coord_t)(v * kPlotH);
-  }
-
   lv_obj_t *plot = make_plain(card);
   lv_obj_set_size(plot, kPlotW, kPlotH);
   lv_obj_add_flag(plot, LV_OBJ_FLAG_OVERFLOW_VISIBLE); // tooltip may sit right at the top edge
@@ -128,15 +159,10 @@ void build_trend_card(lv_obj_t *parent) {
   // background colour - LVGL gradients only interpolate colour (not
   // opacity), so blending to the card's bg colour is what makes the
   // bottom read as "fading away" instead of a hard-edged rectangle.
-  lv_coord_t col_w = kPlotW / (kSamples - 1) + 2;
   for (int i = 0; i < kSamples; i++) {
-    lv_coord_t h = kPlotH - ys[i];
-    if (h < 2) h = 2;
     lv_obj_t *col = lv_obj_create(plot);
     s_trend_fill[i] = col;
     lv_obj_remove_style_all(col);
-    lv_obj_set_size(col, col_w, h);
-    lv_obj_set_pos(col, xs[i] - col_w / 2, kPlotH - h);
     lv_obj_set_style_radius(col, 0, 0);
     lv_obj_set_style_bg_opa(col, LV_OPA_60, 0);
     lv_obj_set_style_bg_color(col, c(AQI_NONE), 0);
@@ -146,17 +172,15 @@ void build_trend_card(lv_obj_t *parent) {
 
   // The stroke line itself, drawn as short segments on top of the fill.
   for (int i = 1; i < kSamples; i++) {
-    lv_point_t *pts = new lv_point_t[2]{{xs[i - 1], ys[i - 1]}, {xs[i], ys[i]}};
+    if (!s_trend_pts[i - 1]) s_trend_pts[i - 1] = new lv_point_t[2]();  // kept for the program's life
     lv_obj_t *seg = lv_line_create(plot);
     s_trend_line[i - 1] = seg;
-    lv_line_set_points(seg, pts, 2);
     lv_obj_set_style_line_width(seg, 3, 0);
     lv_obj_set_style_line_color(seg, c(AQI_NONE), 0);
     lv_obj_set_style_line_rounded(seg, true, 0);
   }
 
   // Current-reading marker at the last sample.
-  lv_coord_t ex = xs[kSamples - 1], ey = ys[kSamples - 1];
   lv_obj_t *dot = lv_obj_create(plot);
   s_trend_dot = dot;
   lv_obj_remove_style_all(dot);
@@ -166,21 +190,18 @@ void build_trend_card(lv_obj_t *parent) {
   lv_obj_set_style_bg_color(dot, c(TEXT_PRIMARY), 0);
   lv_obj_set_style_border_width(dot, 2, 0);
   lv_obj_set_style_border_color(dot, c(AQI_NONE), 0);
-  lv_obj_set_pos(dot, ex - 5, ey - 5);
 
   // Tooltip bubble showing the current reading.
   lv_obj_t *bubble = make_card(plot, CARD_BG_ALT);
+  s_trend_bubble = bubble;
   lv_obj_set_size(bubble, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
   lv_obj_set_style_pad_hor(bubble, 10, 0);
   lv_obj_set_style_pad_ver(bubble, 6, 0);
   lv_obj_set_flex_flow(bubble, LV_FLEX_FLOW_COLUMN);
   s_tooltip_temp_label = make_label(bubble, "--", &ui_font_sm, TEXT_PRIMARY);
   s_tooltip_rh_label = make_label(bubble, "--", &ui_font_xs, TEXT_SECONDARY);
-  lv_coord_t bubbleY = ey - 62;
-  if (bubbleY < 0) bubbleY = 0;
-  lv_coord_t bubbleX = ex - 95;
-  if (bubbleX < 0) bubbleX = 0;
-  lv_obj_set_pos(bubble, bubbleX, bubbleY);
+
+  layout_trend(kPlotW);
 
   // X-axis hour labels.
   lv_obj_t *axis = make_row(card, LV_PCT(100), 18, 0);
@@ -367,6 +388,24 @@ void set_indoor(float temp_c, int humidity_pct) {
     char buf[16];
     snprintf(buf, sizeof(buf), "%d%% RH", humidity_pct);
     lv_label_set_text(s_tooltip_rh_label, buf);
+  }
+}
+
+void dock_trend_card(lv_obj_t *row, lv_coord_t width) {
+  if (!s_trend_card || !s_home_row) return;
+  lv_obj_t *const target = row ? row : s_home_row;
+  if (lv_obj_get_parent(s_trend_card) != target) {
+    lv_obj_set_parent(s_trend_card, target);
+    lv_obj_move_to_index(s_trend_card, 0);
+  }
+  if (row) {
+    lv_obj_set_flex_grow(s_trend_card, 0);
+    lv_obj_set_size(s_trend_card, width, LV_PCT(100));
+    layout_trend(width - 28);  // card padding 14 + 14
+  } else {
+    lv_obj_set_size(s_trend_card, LV_PCT(100), LV_PCT(100));
+    lv_obj_set_flex_grow(s_trend_card, 1);
+    layout_trend(kPlotW);
   }
 }
 

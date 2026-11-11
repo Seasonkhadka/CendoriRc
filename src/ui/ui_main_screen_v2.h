@@ -26,4 +26,9 @@ void set_mode_badge(const char *text);
 void set_fan_level(int level);
 void set_fan_vsp(int supply_units, int exhaust_units);
 
+// Moves the AQI trend card into another row (the AC dashboard's middle row,
+// as its left card, at the given width) or back home (row = nullptr).
+// One card, so its live values keep updating wherever it is shown.
+void dock_trend_card(lv_obj_t *row, lv_coord_t width = 0);
+
 } // namespace ui_main_screen_v2

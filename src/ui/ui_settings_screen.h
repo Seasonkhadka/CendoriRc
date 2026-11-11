@@ -1,5 +1,6 @@
 /*
- * Settings screen: breadcrumb header, 5-item sidebar, dynamic content
+ * Settings screen: breadcrumb header, 7-item sidebar (8 with the Samsung AC
+ * link: + 냉난방 설정), dynamic content
  * panel, footer button legend. Airflow, Schedule, Wi-Fi and Filter
  * sections are fully designed.
  *
@@ -18,7 +19,7 @@
  * Engineer Mode (last menu item) is a locked sub-area: selecting it in the outer
  * sidebar shows a simple "portal" panel (OK to enter), which replaces the
  * whole sidebar + breadcrumb with its own nested 2-item sub-navigation
- * (ID 설정 / VSP 설정). From that nested sidebar, OK enters the right panel
+ * (ID / VSP / PIN / 삼성 연동). From that nested sidebar, OK enters the right panel
  * the same way as the outer pages.
  */
 #pragma once
@@ -54,6 +55,10 @@ void engineer_select_prev();
 // True while the user is editing the right-hand panel (OK has been pressed
 // on a sidebar item, and they have not saved or cancelled yet).
 bool is_in_panel();
+
+// Samsung AC events (AcController): the sidebar gains / loses 냉난방 설정
+// with the link, and the AC pages redraw. UI task only.
+void ac_changed();
 
 // True once after a new language was saved on the Language page. main.cpp
 // then rebuilds every screen (labels are read when a screen is built).

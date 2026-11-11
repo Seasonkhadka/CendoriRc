@@ -12,6 +12,9 @@
 #include "fonts/ui_fonts.h"
 #include "rc/RcConfig.h"
 #include "rc/RcController.h"
+#include "aim/AcController.h"
+#include "sched/WeeklyScheduler.h"
+#include <time.h>
 
 #include <stdio.h>
 #include <string.h>
@@ -74,7 +77,11 @@ void refresh_content();
 
 namespace {
 
-constexpr int kMenuCount = 7;
+// Sections. The sidebar shows them in s_order: today's 7 items, or with the
+// Samsung AC link active 8 items with 냉난방 설정 (PPTX 261109 slide 13):
+// 환기, 냉난방, 예약, 필터, 네트워크, 시간, 언어, 기기 설정.
+enum Sec { SEC_AIR, SEC_SCHED, SEC_WIFI, SEC_FILTER, SEC_CLOCK, SEC_LANG, SEC_ENG, SEC_AC };
+constexpr int kMenuCount = 8;  // sections (kMenu entries)
 
 struct MenuItem {
   const char *title;    // Korean title
@@ -92,12 +99,21 @@ const MenuItem kMenu[kMenuCount] = {
     {"시간 설정", "(Clock)", "Clock", true, false},
     {"언어 설정", "(Language)", "Language", true, false},
     {"기기 설정", "(Engineer Mode)", "Engineer Mode", true, true},
+    {"냉난방 설정", "(A/C)", "A/C", true, false},
 };
+
+const int kOrderOff[] = {SEC_AIR, SEC_SCHED, SEC_WIFI, SEC_FILTER, SEC_CLOCK, SEC_LANG, SEC_ENG};
+const int kOrderAc[] = {SEC_AIR, SEC_AC, SEC_SCHED, SEC_FILTER, SEC_WIFI, SEC_CLOCK, SEC_LANG, SEC_ENG};
+bool s_acMenu = false;            // sidebar built with the AC items
+int s_slots = 7;                  // items in the sidebar
+int s_selected = 0;               // sidebar slot
+const int *order() { return s_acMenu ? kOrderAc : kOrderOff; }
+int sel() { return order()[s_selected]; }  // section shown
 
 // Engineer Mode is a locked sub-area with its own nested sidebar (3 items)
 // and its own content panel per item - selecting it in the outer sidebar
 // shows a simple "portal" panel; pressing OK on that portal drills in.
-constexpr int kEngMenuCount = 3;
+constexpr int kEngMenuCount = 4;
 struct EngMenuItem {
   const char *title;
   const char *subtitle;
@@ -107,10 +123,20 @@ const EngMenuItem kEngMenu[kEngMenuCount] = {
     {"ID 설정", "(Device ID)", "Device ID"},
     {"VSP 설정", "(Motor VSP)", "Motor VSP"},
     {"PIN 설정", "(Change PIN)", "Change PIN"},
+    {"삼성 연동", "(Samsung A/C)", "Samsung A/C"},
 };
 
-const char *menu_title(int i) { return tr(kMenu[i].title, kMenu[i].title_en); }
+// Section title; 풍량 설정 is called 환기 설정 next to 냉난방 설정.
+const char *menu_title(int i) {
+  if (i == SEC_AIR && s_acMenu) return tr("환기 설정", "Ventilation");
+  return tr(kMenu[i].title, kMenu[i].title_en);
+}
 const char *eng_menu_title(int i) { return tr(kEngMenu[i].title, kEngMenu[i].title_en); }
+
+int s_filterTab = 0;  // 필터 page: 0 환기 / 1 에어컨 (AC menu only)
+int s_schedTab = 0;   // 예약 page: 0 타이머 (old relative reservation) / 1 주간 예약
+int s_weekEdit = -1;  // 주간 예약 entry open in the editor, -1 = list
+sched::Entry s_weekWork;  // editor working copy
 
 enum class Mode { Outer, Engineer };
 Mode s_mode = Mode::Outer;
@@ -144,7 +170,6 @@ lv_obj_t *s_engMenuTitles[kEngMenuCount] = {};
 lv_obj_t *s_engMenuSubtitles[kEngMenuCount] = {};
 
 lv_obj_t *s_contentPanel = nullptr;
-int s_selected = 0;    // outer sidebar index (0-4)
 int s_engSelected = 0; // engineer sub-sidebar index (0-2), while s_mode == Engineer
 bool s_pinOpen = false;
 int s_pinPos = 0;
@@ -221,6 +246,11 @@ struct SettingsData {
   int clock_y = 2026, clock_mo = 1, clock_d = 1, clock_h = 12, clock_mi = 0;
   int lang = 0;         // ui_lang::Lang: 0 한국어 / 1 English
   int pin = 0;          // 0000~9999, Engineer PIN edit
+  // 냉난방 설정 (local picks, sent on OK)
+  int ac_power = 0, ac_mode = 1, ac_temp = 240, ac_fan = 0, ac_swing = 0, ac_purify = 0;
+  // 기기 설정 > 삼성 연동
+  int aim_mode = 2, aim_addr = 1, aim_remote = 1, aim_buzzer = 1;
+  bool aim_buzzer_touched = false;  // reg 12 is write-only: sent only when changed here
 };
 
 // Set when a new language was saved; main.cpp rebuilds the screens.
@@ -655,27 +685,41 @@ void reservation_info(char *buf, size_t n) {
   else snprintf(buf, n, "%s %s %02d:%02d", ko, h24 < 12 ? "AM" : "PM", h12, m);
 }
 
+void build_week_panel(lv_obj_t *parent);
+
+void build_schedule_tabs(lv_obj_t *parent) {
+  lv_obj_t *r = make_choice_card(parent, 40, nullptr, s_in_panel && s_panel_row == 0 && s_weekEdit < 0);
+  make_choice(r, tr("타이머", "Timer"), s_schedTab == 0, 0);
+  make_choice(r, tr("주간 예약", "Weekly"), s_schedTab == 1, 0);
+}
+
 void build_schedule_panel(lv_obj_t *parent) {
+  if (s_schedTab == 1) {
+    if (s_weekEdit < 0) build_schedule_tabs(parent);
+    build_week_panel(parent);
+    return;
+  }
+  build_schedule_tabs(parent);
   static const char *typeMain[4] = {"가동 예약", "정지 예약", "취침", "취소"};
   static const char *typeEn[4] = {"Start", "Stop", "Sleep", "Cancel"};
   const bool timed = s_data.resv_type <= 1;
 
   lv_obj_t *type_row = make_row(parent, LV_PCT(100), 64, 8);
   lv_obj_set_flex_grow(type_row, 0);
-  apply_focus_frame(type_row, s_panel_row == 0);
+  apply_focus_frame(type_row, s_panel_row == 1);
   for (int i = 0; i < 4; i++) {
     make_mode_option(type_row, tr(typeMain[i], typeEn[i]), "", i == s_data.resv_type);
   }
 
   // Time stepper card: [-]  1:30 후  [+], with the "acts at" line below.
   lv_obj_t *card = make_card(parent, CARD_BG);
-  lv_obj_set_size(card, LV_PCT(100), 150);
+  lv_obj_set_size(card, LV_PCT(100), 140);
   lv_obj_set_flex_grow(card, 0);
-  lv_obj_set_style_pad_all(card, 12, 0);
+  lv_obj_set_style_pad_all(card, 10, 0);
   lv_obj_set_flex_flow(card, LV_FLEX_FLOW_COLUMN);
   lv_obj_set_flex_align(card, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-  lv_obj_set_style_pad_row(card, 10, 0);
-  apply_focus_frame(card, s_panel_row == 1);
+  lv_obj_set_style_pad_row(card, 8, 0);
+  apply_focus_frame(card, s_panel_row == 2);
 
   lv_obj_t *stepper = make_row(card, LV_PCT(100), 80, 0);
   lv_obj_set_flex_align(stepper, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
@@ -704,6 +748,134 @@ void build_schedule_panel(lv_obj_t *parent) {
   build_ahu_status_strip(parent);
 }
 
+lv_obj_t *make_status_chip(lv_obj_t *parent, const char *text, uint32_t color);
+
+// ---- 주간 예약 (weekly schedule) ----------------------------------------
+// List: Up/Down picks an entry, OK opens its editor. Editor rows: 사용,
+// 요일, 시, 분, 동작, 대상; Left/Right changes, OK saves, Back closes.
+
+const char *const kDayKo[7] = {"월", "화", "수", "목", "금", "토", "일"};
+const char *const kDayEn[7] = {"Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"};
+constexpr int kWeekFields = 6;
+
+void week_days_text(uint8_t days, char *buf, size_t n) {
+  const int p = sched::presetIndex(days);
+  static const char *pk[3] = {"매일", "평일", "주말"};
+  static const char *pe[3] = {"Every day", "Weekdays", "Weekend"};
+  if (p >= 0 && p < 3) {
+    snprintf(buf, n, "%s", tr(pk[p], pe[p]));
+    return;
+  }
+  buf[0] = 0;
+  for (int i = 0; i < 7; i++) {
+    if (!(days & (1u << i))) continue;
+    if (buf[0]) strncat(buf, ui_lang::en() ? " " : "", n - strlen(buf) - 1);
+    strncat(buf, tr(kDayKo[i], kDayEn[i]), n - strlen(buf) - 1);
+  }
+}
+
+const char *week_target_text(uint8_t t) {
+  switch (t) {
+    case sched::TARGET_AC: return tr("에어컨", "A/C");
+    case sched::TARGET_BOTH: return tr("환기+에어컨", "Vent+A/C");
+    default: return tr("환기", "Vent");
+  }
+}
+
+void build_week_list(lv_obj_t *parent) {
+  for (int i = 0; i < sched::kEntries; i++) {
+    const sched::Entry &e = weekly_scheduler::entry(i);
+    lv_obj_t *card = make_card(parent, CARD_BG);
+    lv_obj_set_size(card, LV_PCT(100), 50);
+    lv_obj_set_flex_grow(card, 0);
+    lv_obj_set_style_pad_hor(card, 14, 0);
+    lv_obj_set_flex_flow(card, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(card, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_column(card, 14, 0);
+    apply_focus_frame(card, s_panel_row == i + 1);
+    char buf[48];
+    snprintf(buf, sizeof(buf), "%d", i + 1);
+    make_label(card, buf, &ui_font_md, TEXT_DIM);
+    make_status_chip(card, e.enabled ? tr("사용", "On") : tr("안 함", "Off"), e.enabled ? ACCENT_CYAN : TEXT_DIM);
+    const uint32_t col = e.enabled ? TEXT_PRIMARY : TEXT_DIM;
+    snprintf(buf, sizeof(buf), "%02u:%02u", e.hour, e.minute);
+    make_label(card, buf, &ui_font_md, col);
+    week_days_text(e.days, buf, sizeof(buf));
+    make_label(card, buf, &ui_font_xs, col);
+    snprintf(buf, sizeof(buf), "%s %s", week_target_text(e.target), e.turnOn ? tr("켜기", "ON") : tr("끄기", "OFF"));
+    make_label(card, buf, &ui_font_xs, col);
+  }
+  if (!sensors::hasRtc())
+    make_label(parent, tr("* 시계(RTC)가 없어 예약이 동작하지 않습니다", "* No clock (RTC): the schedule cannot run"),
+               &ui_font_xs, WARN);
+}
+
+void week_row(lv_obj_t *parent, int row, const char *title, const char *value) {
+  const bool f = s_panel_row == row;
+  lv_obj_t *r = make_choice_card(parent, 38, title, f);
+  char buf[48];
+  snprintf(buf, sizeof(buf), f ? "<   %s   >" : "%s", value);
+  make_label(r, buf, &ui_font_sm, f ? PILL_TEXT : TEXT_PRIMARY);
+}
+
+void build_week_editor(lv_obj_t *parent) {
+  const sched::Entry &e = s_weekWork;
+  char title[40], buf[40];
+  snprintf(title, sizeof(title), tr("주간 예약 %d", "Weekly schedule %d"), s_weekEdit + 1);
+  make_label(parent, title, &ui_font_sm, TEXT_SECONDARY);
+  week_row(parent, 0, tr("사용", "Use"), e.enabled ? tr("사용", "On") : tr("안 함", "Off"));
+  week_days_text(e.days, buf, sizeof(buf));
+  week_row(parent, 1, tr("요일", "Days"), buf);
+  snprintf(buf, sizeof(buf), "%02u", e.hour);
+  week_row(parent, 2, tr("시", "Hour"), buf);
+  snprintf(buf, sizeof(buf), "%02u", e.minute);
+  week_row(parent, 3, tr("분", "Minute"), buf);
+  week_row(parent, 4, tr("동작", "Action"), e.turnOn ? tr("켜기", "Turn ON") : tr("끄기", "Turn OFF"));
+  week_row(parent, 5, tr("대상", "Target"), week_target_text(e.target));
+}
+
+void build_week_panel(lv_obj_t *parent) {
+  if (s_weekEdit >= 0) build_week_editor(parent);
+  else build_week_list(parent);
+}
+
+void week_adjust(int delta) {
+  sched::Entry &e = s_weekWork;
+  switch (s_panel_row) {
+    case 0: e.enabled = !e.enabled; break;
+    case 1: {
+      int p = sched::presetIndex(e.days);
+      p = p < 0 ? 0 : wrap(p + delta, sched::kDayPresets);
+      e.days = sched::presetDays(p);
+      break;
+    }
+    case 2: e.hour = (uint8_t)wrap(e.hour + delta, 24); break;
+    case 3: e.minute = (uint8_t)(wrap(e.minute / 5 + delta, 12) * 5); break;
+    case 4: e.turnOn = !e.turnOn; break;
+    case 5:
+      // AC targets only with the Samsung link (AC menu).
+      e.target = s_acMenu ? (uint8_t)wrap(e.target + delta, 3) : (uint8_t)sched::TARGET_VENT;
+      break;
+  }
+}
+
+void week_open(int idx) {
+  s_weekEdit = idx;
+  s_weekWork = weekly_scheduler::entry(idx);
+  if (!s_acMenu) s_weekWork.target = sched::TARGET_VENT;
+  s_panel_row = 0;
+}
+
+void week_close(bool save) {
+  const int idx = s_weekEdit;
+  if (save) {
+    if (s_weekWork.enabled && !s_weekWork.days) s_weekWork.days = sched::DAYS_ALL;
+    weekly_scheduler::setEntry(idx, s_weekWork);
+  }
+  s_weekEdit = -1;
+  s_panel_row = idx + 1;  // back on that entry in the list
+}
+
 // ---- Filter status section (per the reference mockup) -----------------
 
 // Small outlined status chip (e.g. "정상"/Normal) - distinct from the
@@ -723,7 +895,17 @@ lv_obj_t *make_status_chip(lv_obj_t *parent, const char *text, uint32_t color) {
 // Filter values: MAIN's D6 when it sends one, otherwise the RC's own
 // running-time count (RC_FILTER_LOCAL_COUNT). OK sends the initial value
 // (B5 Data2 = 5), which also resets the filter time to it.
+void build_filter_tabs(lv_obj_t *parent);
+void build_ac_filter_tab(lv_obj_t *parent);
+
 void build_filter_panel(lv_obj_t *parent) {
+  if (s_acMenu) {
+    build_filter_tabs(parent);
+    if (s_filterTab == 1) {
+      build_ac_filter_tab(parent);
+      return;
+    }
+  }
   const bool have = s_rc.hasFilterInfo();
   const int init = s_in_panel ? s_data.filter_init : s_rc.filterInit;
   const int remainH = s_rc.filterRemainHours();
@@ -739,7 +921,7 @@ void build_filter_panel(lv_obj_t *parent) {
   }
   const char *hours = tr("시간", "h");
 
-  lv_obj_t *top_row = make_row(parent, LV_PCT(100), 190, 20);
+  lv_obj_t *top_row = make_row(parent, LV_PCT(100), s_acMenu ? 180 : 190, 20);
   lv_obj_set_flex_grow(top_row, 0);
 
   // Full-circle percentage ring (no gap, unlike the gauges elsewhere).
@@ -1146,7 +1328,7 @@ void build_wifi_panel(lv_obj_t *parent) {
 
 enum class Key { Up, Down, Left, Right, Ok, Back };
 
-bool wifi_panel_active() { return s_in_panel && s_mode == Mode::Outer && s_selected == 2; }
+bool wifi_panel_active() { return s_in_panel && s_mode == Mode::Outer && sel() == 2; }
 
 void wifi_main_ok() {
   WifiController &wifi = WifiController::instance();
@@ -1285,7 +1467,7 @@ void wizard_apply() {
 
 // Wizard keys while it is open on the Airflow panel. Returns true if used.
 bool wizard_key(Key k) {
-  if (!(s_wiz.open && s_in_panel && s_mode == Mode::Outer && s_selected == 0)) return false;
+  if (!(s_wiz.open && s_in_panel && s_mode == Mode::Outer && sel() == 0)) return false;
   int n = 0;
   const RC::PressureRoom *rooms = RC::pressureRooms(s_wiz.kind, n);
   const RC::PressureRoom &rt = rooms[s_wiz.room];
@@ -1500,6 +1682,405 @@ void build_language_panel(lv_obj_t *parent) {
 
   make_label(parent, tr("* OK = 저장 후 바로 적용", "* Applied when you press OK"), &ui_font_xs,
              TEXT_DIM);
+}
+
+// ---- Samsung AC (AIM-A19N): 냉난방 설정, AC filter tab, 삼성 연동 ---------
+// Values come from AcController::snapshot(); main.cpp calls ac_changed()
+// on AC events so these pages follow the AC.
+
+const char *s_acMsg = nullptr;   // result line on the AC pages
+uint32_t s_acMsgColor = TEXT_SECONDARY;
+bool s_aimTestRan = false;       // 통신 테스트 started from the engineer page
+
+const char *const kAcModeKo[5] = {"자동", "냉방", "제습", "송풍", "난방"};
+const char *const kAcModeEn[5] = {"Auto", "Cool", "Dry", "Fan", "Heat"};
+const char *const kAcFanKo[4] = {"자동", "미풍", "약풍", "강풍"};
+const char *const kAcFanEn[4] = {"Auto", "Breeze", "Low", "High"};
+
+aim::AcState ac_snap() { return AcController::instance().snapshot(); }
+
+void ac_msg(const char *m, uint32_t color) {
+  s_acMsg = m;
+  s_acMsgColor = color;
+}
+
+const char *ac_link_text(const aim::AcState &a) {
+  switch (a.link) {
+    case aim::Link::Ok: return a.everValid ? tr("연결됨", "Connected") : tr("에어컨 찾는 중...", "Searching...");
+    case aim::Link::Searching: return tr("에어컨 찾는 중...", "Searching...");
+    case aim::Link::AimLost: return tr("통신 끊김", "Link lost");
+    case aim::Link::NoReply: return tr("응답 없음", "No reply");
+    default: return tr("연동 꺼짐", "Link off");
+  }
+}
+
+int ac_temp_min(int mode) {
+  return mode == (int)aim::Mode::Heat ? AIM_TEMP_HEAT_MIN_X10 : AIM_TEMP_COOL_MIN_X10;
+}
+
+void fmt_x10(char *buf, size_t n, int x10) {
+  const int a = x10 < 0 ? -x10 : x10;
+  snprintf(buf, n, "%s%d.%d°C", x10 < 0 ? "-" : "", a / 10, a % 10);
+}
+
+// One-line status card: link · room temp · error · last result.
+void build_ac_status_line(lv_obj_t *parent, const aim::AcState &a) {
+  lv_obj_t *card = make_card(parent, CARD_BG);
+  lv_obj_set_size(card, LV_PCT(100), 36);
+  lv_obj_set_flex_grow(card, 0);
+  lv_obj_set_style_pad_hor(card, 16, 0);
+  lv_obj_set_flex_flow(card, LV_FLEX_FLOW_ROW);
+  lv_obj_set_flex_align(card, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+  lv_obj_set_style_pad_column(card, 12, 0);
+  make_label(card, ac_link_text(a), &ui_font_xs, a.controllable() ? GOOD : WARN);
+  if (a.dataShown()) {
+    char t[24], buf[40];
+    fmt_x10(t, sizeof(t), a.roomX10());
+    snprintf(buf, sizeof(buf), "%s %s", tr("실내", "Room"), t);
+    make_label(card, buf, &ui_font_xs, TEXT_SECONDARY);
+    if (a.errorCode()) {
+      snprintf(buf, sizeof(buf), "%s E%u", tr("에러", "Error"), a.errorCode());
+      make_label(card, buf, &ui_font_xs, DANGER);
+    }
+  }
+  if (s_acMsg) make_label(card, s_acMsg, &ui_font_xs, s_acMsgColor);
+}
+
+// 냉난방 설정 rows: power, mode, set temp, fan [, swing] [, purify].
+enum AcRow { AC_POWER, AC_MODE, AC_TEMP, AC_FAN, AC_SWING, AC_PURIFY };
+
+int ac_rows(AcRow out[6]) {
+  int n = 0;
+  out[n++] = AC_POWER;
+  out[n++] = AC_MODE;
+  out[n++] = AC_TEMP;
+  out[n++] = AC_FAN;
+  if (AcController::instance().swingSupported()) out[n++] = AC_SWING;
+  if (AcController::instance().purifySupported()) out[n++] = AC_PURIFY;
+  return n;
+}
+
+int ac_row_count() {
+  AcRow r[6];
+  return ac_rows(r);
+}
+
+AcRow ac_row(int idx) {
+  AcRow r[6];
+  const int n = ac_rows(r);
+  return r[idx >= 0 && idx < n ? idx : 0];
+}
+
+void ac_seed() {
+  const aim::AcState a = ac_snap();
+  s_data.ac_power = a.power();
+  s_data.ac_mode = (int)a.mode();
+  s_data.ac_temp = a.setX10();
+  if (s_data.ac_temp < ac_temp_min(s_data.ac_mode)) s_data.ac_temp = ac_temp_min(s_data.ac_mode);
+  if (s_data.ac_temp > AIM_TEMP_MAX_X10) s_data.ac_temp = AIM_TEMP_MAX_X10;
+  s_data.ac_fan = a.fan() < AIM_FAN_STEPS ? a.fan() : 0;
+  s_data.ac_swing = a.swing();
+  s_data.ac_purify = a.purify();
+}
+
+void build_ac_panel(lv_obj_t *parent) {
+  const aim::AcState a = ac_snap();
+  build_ac_status_line(parent, a);
+  if (!a.dataShown()) {
+    lv_obj_t *card = make_card(parent, CARD_BG);
+    lv_obj_set_size(card, LV_PCT(100), LV_PCT(100));
+    lv_obj_set_flex_grow(card, 1);
+    lv_obj_set_flex_flow(card, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(card, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_row(card, 8, 0);
+    make_label(card, tr("에어컨 값을 아직 받지 못했습니다", "No A/C data yet"), &ui_font_sm, TEXT_SECONDARY);
+    make_label(card, tr("기기 설정 > 삼성 연동에서 통신 확인", "Check Engineer Mode > Samsung A/C"), &ui_font_xs,
+               TEXT_DIM);
+    return;
+  }
+  // Outside the panel: what the AC has now.
+  if (!s_in_panel) ac_seed();
+
+  AcRow rows[6];
+  const int n = ac_rows(rows);
+  const lv_coord_t h = n > 4 ? 40 : 48;
+  for (int i = 0; i < n; i++) {
+    const bool f = s_panel_row == i;
+    switch (rows[i]) {
+      case AC_POWER: {
+        lv_obj_t *r = make_choice_card(parent, h, tr("전원", "Power"), f);
+        make_choice(r, tr("켜짐", "On"), s_data.ac_power, 0);
+        make_choice(r, tr("꺼짐", "Off"), !s_data.ac_power, 0);
+        break;
+      }
+      case AC_MODE: {
+        lv_obj_t *r = make_choice_card(parent, h, tr("운전 모드", "Mode"), f);
+        for (int m = 0; m < 5; m++) make_choice(r, tr(kAcModeKo[m], kAcModeEn[m]), m == s_data.ac_mode, 0);
+        break;
+      }
+      case AC_TEMP: {
+        lv_obj_t *r = make_choice_card(parent, h, tr("희망 온도", "Set temp"), f);
+        char t[24], buf[40];
+        if (s_data.ac_mode == (int)aim::Mode::Fan) {
+          snprintf(buf, sizeof(buf), "%s", tr("송풍 모드: 온도 없음", "Fan mode: no set temp"));
+        } else {
+          fmt_x10(t, sizeof(t), s_data.ac_temp);
+          snprintf(buf, sizeof(buf), (s_in_panel && f) ? "<   %s   >" : "%s", t);
+        }
+        make_label(r, buf, &ui_font_md, TEXT_PRIMARY);
+        break;
+      }
+      case AC_FAN: {
+        lv_obj_t *r = make_choice_card(parent, h, tr("바람세기", "Fan speed"), f);
+        for (int k = 0; k < AIM_FAN_STEPS && k < 4; k++)
+          make_choice(r, tr(kAcFanKo[k], kAcFanEn[k]), k == s_data.ac_fan, 0);
+        break;
+      }
+      case AC_SWING: {
+        lv_obj_t *r = make_choice_card(parent, h, tr("스윙", "Swing"), f);
+        make_choice(r, tr("켜짐", "On"), s_data.ac_swing, 0);
+        make_choice(r, tr("꺼짐", "Off"), !s_data.ac_swing, 0);
+        break;
+      }
+      case AC_PURIFY: {
+        lv_obj_t *r = make_choice_card(parent, h, tr("청정", "Purify"), f);
+        make_choice(r, tr("켜짐", "On"), s_data.ac_purify, 0);
+        make_choice(r, tr("꺼짐", "Off"), !s_data.ac_purify, 0);
+        break;
+      }
+    }
+  }
+  if (!s_in_panel)
+    make_label(parent, tr("* OK = 변경, 저장하면 에어컨으로 전송", "* OK = edit, saved values are sent to the A/C"),
+               &ui_font_xs, TEXT_DIM);
+}
+
+void ac_adjust(int delta) {
+  switch (ac_row(s_panel_row)) {
+    case AC_POWER: s_data.ac_power = !s_data.ac_power; break;
+    case AC_MODE:
+      s_data.ac_mode = wrap(s_data.ac_mode + delta, 5);
+      if (s_data.ac_temp < ac_temp_min(s_data.ac_mode)) s_data.ac_temp = ac_temp_min(s_data.ac_mode);
+      break;
+    case AC_TEMP:
+      if (s_data.ac_mode == (int)aim::Mode::Fan) break;
+      s_data.ac_temp += delta * AIM_TEMP_STEP_X10;
+      if (s_data.ac_temp < ac_temp_min(s_data.ac_mode)) s_data.ac_temp = ac_temp_min(s_data.ac_mode);
+      if (s_data.ac_temp > AIM_TEMP_MAX_X10) s_data.ac_temp = AIM_TEMP_MAX_X10;
+      break;
+    case AC_FAN: s_data.ac_fan = wrap(s_data.ac_fan + delta, AIM_FAN_STEPS); break;
+    case AC_SWING: s_data.ac_swing = !s_data.ac_swing; break;
+    case AC_PURIFY: s_data.ac_purify = !s_data.ac_purify; break;
+  }
+}
+
+// OK: send what was changed (power first, mode before the set temp).
+void ac_send() {
+  AcController &c = AcController::instance();
+  const SettingsData &o = s_snap;
+  bool bad = false, any = false;
+  auto chk = [&](aim::Result r) {
+    any = true;
+    if (r != aim::Result::Ok && r != aim::Result::Unchanged) bad = true;
+  };
+  if (s_data.ac_power != o.ac_power) chk(c.setPower(s_data.ac_power));
+  if (s_data.ac_mode != o.ac_mode) chk(c.setMode((aim::Mode)s_data.ac_mode));
+  if (s_data.ac_mode != (int)aim::Mode::Fan && (s_data.ac_temp != o.ac_temp || s_data.ac_mode != o.ac_mode))
+    chk(c.setTempX10(s_data.ac_temp));
+  if (s_data.ac_fan != o.ac_fan) chk(c.setFan((uint8_t)s_data.ac_fan));
+  if (s_data.ac_swing != o.ac_swing) chk(c.setSwing(s_data.ac_swing));
+  if (s_data.ac_purify != o.ac_purify) chk(c.setPurify(s_data.ac_purify));
+  if (!any) ac_msg(nullptr, TEXT_SECONDARY);
+  else if (bad) ac_msg(tr("일부 값은 적용 안 됨", "Some values not applied"), WARN);
+  else ac_msg(tr("에어컨으로 전송함", "Sent to the A/C"), GOOD);
+}
+
+// 필터 > 에어컨 tab.
+void build_ac_filter_tab(lv_obj_t *parent) {
+  const aim::AcState a = ac_snap();
+  lv_obj_t *card = make_card(parent, CARD_BG);
+  lv_obj_set_size(card, LV_PCT(100), LV_PCT(100));
+  lv_obj_set_flex_grow(card, 1);
+  lv_obj_set_flex_flow(card, LV_FLEX_FLOW_COLUMN);
+  lv_obj_set_flex_align(card, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+  lv_obj_set_style_pad_row(card, 12, 0);
+  make_label(card, tr("에어컨 필터", "A/C filter"), &ui_font_md, TEXT_SECONDARY);
+  if (!a.dataShown()) {
+    make_label(card, ac_link_text(a), &ui_font_sm, WARN);
+  } else if (a.filterAlarm()) {
+    make_status_chip(card, tr("청소 필요", "Clean filter"), WARN);
+    make_label(card, tr("필터를 청소한 뒤 알림을 해제하세요", "Clean the filter, then clear the alarm"), &ui_font_xs,
+               TEXT_SECONDARY);
+  } else {
+    make_status_chip(card, tr("정상", "Normal"), ACCENT_CYAN);
+  }
+  if (s_acMsg) make_label(card, s_acMsg, &ui_font_xs, s_acMsgColor);
+
+  lv_obj_t *btn = make_card(parent, CARD_BG_ALT);
+  lv_obj_set_size(btn, LV_PCT(100), 52);
+  lv_obj_set_flex_grow(btn, 0);
+  lv_obj_set_style_radius(btn, LV_RADIUS_CIRCLE, 0);
+  lv_obj_set_flex_align(btn, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+  apply_focus_frame(btn, s_panel_row == 1);
+  lv_obj_t *row = make_row(btn, LV_SIZE_CONTENT, LV_SIZE_CONTENT, 8);
+  ui_icons::refresh(row, 20, c(TEXT_PRIMARY));
+  make_label(row, tr("필터 알림 해제", "Clear filter alarm"), &ui_font_sm, TEXT_PRIMARY);
+}
+
+// 필터 page tabs (AC menu only): Left/Right on the tab row switches.
+void build_filter_tabs(lv_obj_t *parent) {
+  lv_obj_t *r = make_choice_card(parent, 40, nullptr, s_panel_row == 0);
+  make_choice(r, tr("환기", "Ventilation"), s_filterTab == 0, 0);
+  make_choice(r, tr("에어컨", "A/C"), s_filterTab == 1, 0);
+}
+
+// ---- 기기 설정 > 삼성 연동 ----
+// Rows: 연동 모드, 주소, 리모컨 사용, 부저, 통신 테스트, 에러 이력 삭제.
+// OK saves rows 0-3 and leaves; OK on rows 4 / 5 runs that action.
+constexpr int kAimRows = 6;
+constexpr int kAimRowTest = 4;
+constexpr int kAimRowClear = 5;
+
+void aim_seed() {
+  AcController &c = AcController::instance();
+  const aim::AcState a = c.snapshot();
+  s_data.aim_mode = (int)c.linkMode();
+  s_data.aim_addr = c.address();
+  s_data.aim_remote = a.dataShown() ? a.remoteAllowed() : 1;
+  s_data.aim_buzzer_touched = false;
+}
+
+void aim_row_card(lv_obj_t *parent, int row, const char *title, const char *value) {
+  lv_obj_t *card = make_card(parent, CARD_BG);
+  lv_obj_set_size(card, LV_PCT(100), 38);
+  lv_obj_set_flex_grow(card, 0);
+  lv_obj_set_style_pad_hor(card, 12, 0);
+  lv_obj_set_flex_flow(card, LV_FLEX_FLOW_ROW);
+  lv_obj_set_flex_align(card, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+  const bool f = s_in_panel && s_panel_row == row;
+  apply_focus_frame(card, f);
+  make_label(card, title, &ui_font_xs, TEXT_PRIMARY);
+  if (value) {
+    char buf[48];
+    snprintf(buf, sizeof(buf), (f && row < kAimRowTest) ? "<  %s  >" : "%s", value);
+    make_label(card, buf, &ui_font_xs, f ? PILL_TEXT : TEXT_SECONDARY);
+  }
+}
+
+void build_engineer_aim_panel(lv_obj_t *parent) {
+  AcController &c = AcController::instance();
+  const aim::AcState a = c.snapshot();
+  if (!s_in_panel) aim_seed();
+
+  lv_obj_t *cols = make_row(parent, LV_PCT(100), LV_PCT(100), 10);
+  lv_obj_set_flex_grow(cols, 1);
+  lv_obj_set_flex_align(cols, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
+
+  lv_obj_t *left = make_plain(cols);
+  lv_obj_set_size(left, 250, LV_PCT(100));
+  lv_obj_set_flex_flow(left, LV_FLEX_FLOW_COLUMN);
+  lv_obj_set_style_pad_row(left, 6, 0);
+  static const char *modeKo[3] = {"끄기", "켜기", "자동"};
+  static const char *modeEn[3] = {"OFF", "ON", "AUTO"};
+  char addr[8];
+  snprintf(addr, sizeof(addr), "%d", s_data.aim_addr);
+  aim_row_card(left, 0, tr("연동 모드", "Link mode"), tr(modeKo[s_data.aim_mode], modeEn[s_data.aim_mode]));
+  aim_row_card(left, 1, tr("주소 (AIM 다이얼)", "Address (AIM dial)"), addr);
+  aim_row_card(left, 2, tr("리모컨 사용", "Handheld remote"),
+               s_data.aim_remote ? tr("허용", "Allowed") : tr("금지", "Blocked"));
+  aim_row_card(left, 3, tr("에어컨 부저", "A/C buzzer"),
+               !s_data.aim_buzzer_touched ? "-" : (s_data.aim_buzzer ? tr("켜기", "On") : tr("끄기", "Off")));
+  aim_row_card(left, kAimRowTest, tr("통신 테스트", "Comm test"), c.testBusy() ? tr("진행 중...", "Running...") : nullptr);
+  aim_row_card(left, kAimRowClear, tr("에러 이력 삭제", "Clear error history"), nullptr);
+
+  // Right: live status, recent errors, last test result.
+  lv_obj_t *info = make_card(cols, CARD_BG);
+  lv_obj_set_size(info, LV_PCT(100), LV_PCT(100));
+  lv_obj_set_flex_grow(info, 1);
+  lv_obj_set_style_pad_all(info, 10, 0);
+  lv_obj_set_flex_flow(info, LV_FLEX_FLOW_COLUMN);
+  lv_obj_set_style_pad_row(info, 3, 0);
+  char buf[64];
+  snprintf(buf, sizeof(buf), "%s: %s", tr("상태", "Status"), ac_link_text(a));
+  make_label(info, buf, &ui_font_xs, a.controllable() ? GOOD : WARN);
+  if (a.dataShown()) {
+    snprintf(buf, sizeof(buf), "%s %u · %s 0x%02X (%s)", tr("주소", "Addr"), c.address(), tr("기종", "Type"),
+             a.unitType(), a.unitIsErv() ? "ERV" : tr("에어컨", "A/C"));
+    make_label(info, buf, &ui_font_xs, TEXT_SECONDARY);
+    if (a.errorCode()) snprintf(buf, sizeof(buf), "%s: E%u", tr("에러", "Error"), a.errorCode());
+    else snprintf(buf, sizeof(buf), "%s: %s", tr("에러", "Error"), tr("없음", "None"));
+    make_label(info, buf, &ui_font_xs, a.errorCode() ? DANGER : TEXT_SECONDARY);
+  }
+  AcErrorRecord hist[4];
+  const int nh = c.errorHistory(hist, 4);
+  make_label(info, tr("최근 에러", "Recent errors"), &ui_font_xs, TEXT_DIM);
+  if (!nh) make_label(info, "  -", &ui_font_xs, TEXT_DIM);
+  for (int i = 0; i < nh; i++) {
+    if (hist[i].epoch) {
+      const time_t t = (time_t)hist[i].epoch;
+      struct tm tmv;
+      localtime_r(&t, &tmv);
+      snprintf(buf, sizeof(buf), "  E%u  %02d/%02d %02d:%02d", hist[i].code, tmv.tm_mon + 1, tmv.tm_mday,
+               tmv.tm_hour, tmv.tm_min);
+    } else {
+      snprintf(buf, sizeof(buf), "  E%u", hist[i].code);
+    }
+    make_label(info, buf, &ui_font_xs, TEXT_SECONDARY);
+  }
+  if (s_aimTestRan && !c.testBusy()) {
+    aim::TestRow rows[aim::REG_COUNT];
+    c.testRows(rows);
+    int ok = 0;
+    char bad[48] = "";
+    for (int i = 0; i < aim::REG_COUNT; i++) {
+      if (rows[i].status == modbus::Status::Ok) {
+        ok++;
+      } else if (strlen(bad) < sizeof(bad) - 4) {
+        char x[6];
+        snprintf(x, sizeof(x), "%s%d", bad[0] ? "," : "", i);
+        strcat(bad, x);
+      }
+    }
+    snprintf(buf, sizeof(buf), "%s: %d/%d OK", tr("통신 테스트", "Comm test"), ok, aim::REG_COUNT);
+    make_label(info, buf, &ui_font_xs, ok == aim::REG_COUNT ? GOOD : WARN);
+    if (bad[0]) {
+      snprintf(buf, sizeof(buf), "  %s reg %s", tr("실패", "Failed"), bad);
+      make_label(info, buf, &ui_font_xs, TEXT_SECONDARY);
+    }
+  }
+  if (s_acMsg) make_label(info, s_acMsg, &ui_font_xs, s_acMsgColor);
+}
+
+void aim_adjust(int delta) {
+  switch (s_panel_row) {
+    case 0: s_data.aim_mode = wrap(s_data.aim_mode + delta, 3); break;
+    case 1:
+      s_data.aim_addr = wrap(s_data.aim_addr - AIM_ADDR_MIN + delta, AIM_ADDR_MAX - AIM_ADDR_MIN + 1) + AIM_ADDR_MIN;
+      break;
+    case 2: s_data.aim_remote = !s_data.aim_remote; break;
+    case 3:
+      if (s_data.aim_buzzer_touched) s_data.aim_buzzer = !s_data.aim_buzzer;
+      s_data.aim_buzzer_touched = true;
+      break;
+    default: break;
+  }
+}
+
+void aim_save() {
+  AcController &c = AcController::instance();
+  bool bad = false;
+  if (s_data.aim_addr != c.address()) c.setAddress((uint8_t)s_data.aim_addr);
+  if (s_data.aim_remote != s_snap.aim_remote) {
+    const aim::Result r = c.setRemoteAllowed(s_data.aim_remote);
+    if (r != aim::Result::Ok && r != aim::Result::Unchanged) bad = true;
+  }
+  if (s_data.aim_buzzer_touched) {
+    const aim::Result r = c.setBuzzer(s_data.aim_buzzer);
+    if (r != aim::Result::Ok && r != aim::Result::Unchanged) bad = true;
+  }
+  if (s_data.aim_mode != (int)c.linkMode()) c.setLinkMode((AcController::LinkMode)s_data.aim_mode);
+  if (bad) ac_msg(tr("에어컨 미연결: 리모컨/부저 미전송", "A/C not connected: remote/buzzer not sent"), WARN);
+  else ac_msg(tr("저장됨", "Saved"), GOOD);
 }
 
 // ---- Placeholder sections (not yet designed) --------------------------
@@ -1795,6 +2376,10 @@ void build_engineer_content_for(int idx) {
       build_engineer_pin_panel(s_contentPanel);
       set_footer();
       break;
+    case 3:
+      build_engineer_aim_panel(s_contentPanel);
+      set_footer();
+      break;
     default:
       break;
   }
@@ -1831,6 +2416,10 @@ void build_content_for(int idx) {
       build_engineer_portal_panel(s_contentPanel);
       set_footer();
       break;
+    case SEC_AC:
+      build_ac_panel(s_contentPanel);
+      set_footer();
+      break;
     default:
       break;
   }
@@ -1838,7 +2427,7 @@ void build_content_for(int idx) {
 
 void restyle_menu_item(int idx) {
   bool selected = (idx == s_selected);
-  const MenuItem &item = kMenu[idx];
+  const MenuItem &item = kMenu[order()[idx]];
 
   uint32_t titleColor = selected ? ACCENT_CYAN : (item.enabled ? TEXT_PRIMARY : TEXT_DIM);
   uint32_t subColor = selected ? ACCENT_CYAN : (item.enabled ? TEXT_SECONDARY : TEXT_DIM);
@@ -1858,7 +2447,7 @@ void restyle_menu_item(int idx) {
 }
 
 lv_obj_t *build_menu_item(lv_obj_t *parent, int idx) {
-  const MenuItem &item = kMenu[idx];
+  const MenuItem &item = kMenu[order()[idx]];
 
   lv_obj_t *card = make_card(parent, CARD_BG);
   lv_obj_set_size(card, LV_PCT(100), LV_PCT(100));
@@ -1871,7 +2460,7 @@ lv_obj_t *build_menu_item(lv_obj_t *parent, int idx) {
   s_menuCards[idx] = card;
 
   lv_obj_t *titleRow = make_row(card, LV_SIZE_CONTENT, LV_SIZE_CONTENT, 6);
-  s_menuTitles[idx] = make_label(titleRow, menu_title(idx), &ui_font_sm, TEXT_PRIMARY);
+  s_menuTitles[idx] = make_label(titleRow, menu_title(order()[idx]), &ui_font_sm, TEXT_PRIMARY);
   if (item.locked) ui_icons::lock(titleRow, 16, c(TEXT_SECONDARY));
   s_menuSubtitles[idx] = nullptr;
 
@@ -1882,7 +2471,7 @@ lv_obj_t *build_menu_item(lv_obj_t *parent, int idx) {
 void build_sidebar_outer(lv_obj_t *parent) {
   lv_obj_set_flex_flow(parent, LV_FLEX_FLOW_COLUMN);
   lv_obj_set_style_pad_row(parent, 6, 0);
-  for (int i = 0; i < kMenuCount; i++) build_menu_item(parent, i);
+  for (int i = 0; i < s_slots; i++) build_menu_item(parent, i);
 }
 
 void build_sidebar_engineer(lv_obj_t *parent) {
@@ -1901,7 +2490,7 @@ void update_breadcrumb() {
                                             : tr("설정", "SETTINGS"));
   }
   if (s_breadcrumbSection) {
-    lv_label_set_text(s_breadcrumbSection, eng ? eng_menu_title(s_engSelected) : menu_title(s_selected));
+    lv_label_set_text(s_breadcrumbSection, eng ? eng_menu_title(s_engSelected) : menu_title(sel()));
   }
   if (s_breadcrumbLock) {
     if (eng) lv_obj_clear_flag(s_breadcrumbLock, LV_OBJ_FLAG_HIDDEN);
@@ -1925,7 +2514,7 @@ void build_breadcrumb(lv_obj_t *parent) {
   make_label(left, LV_SYMBOL_LEFT, &lv_font_montserrat_20, TEXT_SECONDARY);
   s_breadcrumbRoot = make_label(left, tr("설정", "SETTINGS"), &ui_font_md, TEXT_PRIMARY);
   make_label(left, LV_SYMBOL_RIGHT, &lv_font_montserrat_20, TEXT_DIM);
-  s_breadcrumbSection = make_label(left, menu_title(s_selected), &ui_font_sm, TEXT_SECONDARY);
+  s_breadcrumbSection = make_label(left, menu_title(sel()), &ui_font_sm, TEXT_SECONDARY);
 
   lv_obj_t *right = make_row(bar, LV_SIZE_CONTENT, LV_PCT(100), 8);
   s_breadcrumbLock = ui_icons::lock(right, 18, c(TEXT_SECONDARY));
@@ -1978,13 +2567,21 @@ void footer_add_icons(const char *icons, const char *text) {
 void set_footer() {
   if (!s_footerBar) return; // footer bar not built yet - see create()'s ordering note
   lv_obj_clean(s_footerBar);
-  if (s_in_panel && s_mode == Mode::Outer && s_selected == 0 && s_wiz.open) {
+  if (s_in_panel && s_mode == Mode::Outer && sel() == 0 && s_wiz.open) {
     footer_add_ok(s_wiz.step == 2 ? tr("적용", "Apply") : tr("다음", "Next"));
     footer_add_sep();
     footer_add_icons(LV_SYMBOL_LEFT LV_SYMBOL_RIGHT, tr("변경", "Change"));
     footer_add_sep();
     footer_add_icons(LV_SYMBOL_NEW_LINE, s_wiz.step == 0 ? tr("닫기", "Close") : tr("뒤로", "Back"));
-  } else if (s_in_panel && s_mode == Mode::Outer && s_selected == 1) {
+  } else if (s_in_panel && s_mode == Mode::Outer && sel() == 1 && s_schedTab == 1) {
+    footer_add_ok(s_weekEdit >= 0 ? tr("저장", "Save") : tr("편집", "Edit"));
+    footer_add_sep();
+    footer_add_icons(LV_SYMBOL_LEFT LV_SYMBOL_RIGHT, s_weekEdit >= 0 ? tr("변경", "Change") : tr("탭", "Tab"));
+    footer_add_sep();
+    footer_add_icons(LV_SYMBOL_UP LV_SYMBOL_DOWN, tr("이동", "Move"));
+    footer_add_sep();
+    footer_add_icons(LV_SYMBOL_NEW_LINE, s_weekEdit >= 0 ? tr("닫기", "Close") : tr("나가기", "Exit"));
+  } else if (s_in_panel && s_mode == Mode::Outer && sel() == 1) {
     footer_add_ok(tr("예약 시작", "Start"));
     footer_add_sep();
     footer_add_icons(LV_SYMBOL_LEFT LV_SYMBOL_RIGHT, tr("변경", "Change"));
@@ -1992,7 +2589,7 @@ void set_footer() {
     footer_add_icons(LV_SYMBOL_UP LV_SYMBOL_DOWN, tr("이동", "Move"));
     footer_add_sep();
     footer_add_icons(LV_SYMBOL_NEW_LINE, tr("취소", "Cancel"));
-  } else if (s_in_panel && s_mode == Mode::Outer && s_selected == 2) {
+  } else if (s_in_panel && s_mode == Mode::Outer && sel() == 2) {
     switch (s_wifiView) {
       case WifiView::Qr:
         footer_add_icons(LV_SYMBOL_NEW_LINE, tr("설정 종료", "Exit setup"));
@@ -2027,13 +2624,25 @@ void set_footer() {
     footer_add_icons(LV_SYMBOL_LEFT LV_SYMBOL_RIGHT, tr("이동", "Move"));
     footer_add_sep();
     footer_add_icons(LV_SYMBOL_NEW_LINE, tr("취소", "Cancel"));
+  } else if (s_in_panel && s_mode == Mode::Engineer && s_engSelected == 3 && s_panel_row >= kAimRowTest) {
+    footer_add_ok(tr("실행", "Run"));
+    footer_add_sep();
+    footer_add_icons(LV_SYMBOL_UP LV_SYMBOL_DOWN, tr("이동", "Move"));
+    footer_add_sep();
+    footer_add_icons(LV_SYMBOL_NEW_LINE, tr("나가기", "Exit"));
+  } else if (s_in_panel && s_mode == Mode::Outer && sel() == SEC_FILTER && s_filterTab == 1) {
+    footer_add_ok(tr("알림 해제", "Clear alarm"));
+    footer_add_sep();
+    footer_add_icons(LV_SYMBOL_LEFT LV_SYMBOL_RIGHT, tr("탭", "Tab"));
+    footer_add_sep();
+    footer_add_icons(LV_SYMBOL_NEW_LINE, tr("취소", "Cancel"));
   } else if (s_in_panel) {
     footer_add_ok(tr("저장", "Save"));
     footer_add_sep();
     footer_add_icons(LV_SYMBOL_LEFT LV_SYMBOL_UP LV_SYMBOL_RIGHT, tr("선택/이동", "Select/Move"));
     footer_add_sep();
     footer_add_icons(LV_SYMBOL_NEW_LINE, tr("취소", "Cancel"));
-  } else if (s_mode == Mode::Outer && s_selected == 6 && s_pinOpen) {
+  } else if (s_mode == Mode::Outer && sel() == 6 && s_pinOpen) {
     footer_add_ok(tr("확인", "OK"));
     footer_add_sep();
     footer_add_icons(LV_SYMBOL_UP LV_SYMBOL_DOWN, tr("변경", "Change"));
@@ -2041,7 +2650,7 @@ void set_footer() {
     footer_add_icons(LV_SYMBOL_LEFT LV_SYMBOL_RIGHT, tr("이동", "Move"));
     footer_add_sep();
     footer_add_icons(LV_SYMBOL_NEW_LINE, tr("취소", "Cancel"));
-  } else if (s_mode == Mode::Outer && s_selected == 6) {
+  } else if (s_mode == Mode::Outer && sel() == 6) {
     footer_add_ok(tr("PIN 입력", "Enter PIN"));
     footer_add_sep();
     footer_add_icons(LV_SYMBOL_UP LV_SYMBOL_DOWN, tr("메뉴", "Menu"));
@@ -2056,10 +2665,33 @@ void set_footer() {
   }
 }
 
+// Sidebar with / without the AC items. Rebuilt only while browsing the
+// sidebar; while a panel or the PIN entry is open it waits.
+void sync_menu() {
+  const bool want = AcController::instance().enabled();
+  if (want == s_acMenu || s_in_panel || s_pinOpen) return;
+  const int cur = sel();
+  s_acMenu = want;
+  s_slots = want ? 8 : 7;
+  s_selected = 0;
+  for (int i = 0; i < s_slots; i++)
+    if (order()[i] == cur) s_selected = i;
+  if (!want) s_filterTab = 0;
+  if (s_mode == Mode::Outer && s_sidebarSlot) {
+    lv_obj_clean(s_sidebarSlot);
+    build_sidebar_outer(s_sidebarSlot);
+    update_breadcrumb();
+    build_content_for(sel());
+  }
+}
+
 } // namespace
 
 lv_obj_t *create() {
   load_pin();
+  s_acMenu = AcController::instance().enabled();
+  s_slots = s_acMenu ? 8 : 7;
+  if (s_selected >= s_slots) s_selected = 0;
   lv_obj_t *scr = lv_obj_create(NULL);
   lv_obj_remove_style_all(scr);
   // Dashboard C's soft colour patches, scattered (no airflow artwork).
@@ -2091,7 +2723,7 @@ lv_obj_t *create() {
   // flex-column order, i.e. visually at the bottom.
   build_footer(scr);
   snapshot_data();
-  build_content_for(s_selected);
+  build_content_for(sel());
 
   s_screen = scr;
   return scr;
@@ -2099,18 +2731,19 @@ lv_obj_t *create() {
 
 void set_state(const RcDto &state) {
   s_rc = state;
+  sync_menu();
   // The Wi-Fi page shows no RC state; skip it so the QR code / keyboard are
   // not rebuilt on every PLC frame.
-  const bool wifiPage = s_mode == Mode::Outer && s_selected == 2;
+  const bool wifiPage = s_mode == Mode::Outer && sel() == 2;
   if (s_screen && lv_scr_act() == s_screen && !wifiPage) refresh_content();
 }
 
 void select_menu(int idx) {
   if (s_mode != Mode::Outer || s_in_panel) return;
-  if (idx < 0 || idx >= kMenuCount || idx == s_selected) return;
+  if (idx < 0 || idx >= s_slots || idx == s_selected) return;
   if (s_pinOpen) pin_reset();
   s_selected = idx;
-  for (int i = 0; i < kMenuCount; i++) restyle_menu_item(i);
+  for (int i = 0; i < s_slots; i++) restyle_menu_item(i);
   update_breadcrumb();
   build_content_for(idx);
 }
@@ -2118,9 +2751,9 @@ void select_menu(int idx) {
 void select_next() {
   if (s_mode != Mode::Outer || s_in_panel) return;
   int idx = s_selected;
-  for (int step = 0; step < kMenuCount; step++) {
-    idx = (idx + 1) % kMenuCount;
-    if (kMenu[idx].enabled) {
+  for (int step = 0; step < s_slots; step++) {
+    idx = (idx + 1) % s_slots;
+    if (kMenu[order()[idx]].enabled) {
       select_menu(idx);
       return;
     }
@@ -2130,9 +2763,9 @@ void select_next() {
 void select_prev() {
   if (s_mode != Mode::Outer || s_in_panel) return;
   int idx = s_selected;
-  for (int step = 0; step < kMenuCount; step++) {
-    idx = (idx - 1 + kMenuCount) % kMenuCount;
-    if (kMenu[idx].enabled) {
+  for (int step = 0; step < s_slots; step++) {
+    idx = (idx - 1 + s_slots) % s_slots;
+    if (kMenu[order()[idx]].enabled) {
       select_menu(idx);
       return;
     }
@@ -2142,7 +2775,7 @@ void select_prev() {
 bool is_in_engineer() { return s_mode == Mode::Engineer; }
 
 void enter_engineer() {
-  if (s_mode != Mode::Outer || s_selected != 6) return; // only from the Engineer Mode portal
+  if (s_mode != Mode::Outer || sel() != 6) return; // only from the Engineer Mode portal
   pin_reset();
   s_mode = Mode::Engineer;
   s_engSelected = 0;
@@ -2165,7 +2798,7 @@ void exit_engineer() {
   lv_obj_clean(s_sidebarSlot);
   build_sidebar_outer(s_sidebarSlot);
   update_breadcrumb();
-  build_content_for(s_selected);
+  build_content_for(sel());
 }
 
 void engineer_select_next() {
@@ -2190,7 +2823,7 @@ void refresh_content() {
   if (s_mode == Mode::Engineer) {
     build_engineer_content_for(s_engSelected);
   } else {
-    build_content_for(s_selected);
+    build_content_for(sel());
   }
 }
 
@@ -2198,7 +2831,7 @@ void enter_panel() {
   if (s_in_panel) return;
   s_wifiView = WifiView::Main;
   // Seed the local pick from the current RC state.
-  if (s_mode == Mode::Outer && s_selected == 0) {
+  if (s_mode == Mode::Outer && sel() == 0) {
     // 양압 / 음압 are 전열 / 바이패스 sub-types on this page.
     const RC::UiMode um = s_rc.uiMode();
     if (um == RC::UI_POSITIVE || um == RC::UI_NEGATIVE) s_data.ahu_mode = RC::UI_VENTILATION;
@@ -2210,14 +2843,15 @@ void enter_panel() {
     s_data.press_kind = s_rc.pressure == RC::PRESS_NEGATIVE ? RC::PRESS_NEGATIVE : RC::PRESS_POSITIVE;
     s_wiz.open = false;
   }
-  if (s_mode == Mode::Outer && s_selected == 1) {
+  if (s_mode == Mode::Outer && sel() == 1) {
+    s_weekEdit = -1;
     s_data.resv_type = 0;
     s_data.resv_min = s_rc.startMin >= RC_RESERVE_STEP_MIN ? s_rc.startMin : 60;
   }
-  if (s_mode == Mode::Outer && s_selected == 3) {
+  if (s_mode == Mode::Outer && sel() == 3) {
     s_data.filter_init = s_rc.filterInit;
   }
-  if (s_mode == Mode::Outer && s_selected == 4) {
+  if (s_mode == Mode::Outer && sel() == 4) {
     if (sensors::hasRtc()) {
       s_data.clock_y = sensors::getYear();
       s_data.clock_mo = sensors::getMonth();
@@ -2229,7 +2863,7 @@ void enter_panel() {
     if (s_data.clock_mo < 1 || s_data.clock_mo > 12) s_data.clock_mo = 1;
     clamp_clock_day();
   }
-  if (s_mode == Mode::Outer && s_selected == 5) {
+  if (s_mode == Mode::Outer && sel() == 5) {
     s_data.lang = (int)ui_lang::get();
   }
   if (s_mode == Mode::Engineer && s_engSelected == 0) {
@@ -2242,6 +2876,9 @@ void enter_panel() {
   if (s_mode == Mode::Engineer && s_engSelected == 2) {
     s_data.pin = s_savedPin;
   }
+  if (s_mode == Mode::Outer && sel() == SEC_AC) ac_seed();
+  if (s_mode == Mode::Engineer && s_engSelected == 3) aim_seed();
+  s_acMsg = nullptr;
   s_ahuResultMsg = nullptr;
   snapshot_data();
   s_in_panel = true;
@@ -2252,11 +2889,11 @@ void enter_panel() {
 void leave_panel(bool save) {
   if (!s_in_panel) return;
   if (save) {
-    if (s_mode == Mode::Outer && s_selected == 4) {
+    if (s_mode == Mode::Outer && sel() == 4) {
       sensors::setRtcTime(s_data.clock_y, s_data.clock_mo, s_data.clock_d, s_data.clock_h,
                           s_data.clock_mi, 0);
     }
-    if (s_mode == Mode::Outer && s_selected == 5) {
+    if (s_mode == Mode::Outer && sel() == 5) {
       if (ui_lang::set((ui_lang::Lang)s_data.lang)) s_langChanged = true;
     }
     if (s_mode == Mode::Engineer && s_engSelected == 0) {
@@ -2273,7 +2910,9 @@ void leave_panel(bool save) {
     if (s_mode == Mode::Engineer && s_engSelected == 2) {
       save_pin(s_data.pin);
     }
-    if (s_mode == Mode::Outer && s_selected == 3) {
+    if (s_mode == Mode::Engineer && s_engSelected == 3) aim_save();
+    if (s_mode == Mode::Outer && sel() == SEC_AC) ac_send();
+    if (s_mode == Mode::Outer && sel() == 3 && !(s_acMenu && s_filterTab == 1)) {
       RcController::instance().setFilterInitial(s_data.filter_init);
     }
     snapshot_data();
@@ -2283,20 +2922,26 @@ void leave_panel(bool save) {
   s_in_panel = false;
   s_panel_row = 0;
   s_wiz.open = false;
+  s_weekEdit = -1;
   refresh_content();
+  sync_menu();  // a link change while the panel was open
 }
 
 int panel_row_count() {
   if (s_mode == Mode::Engineer) {
     if (s_engSelected == 0) return 1;
     if (s_engSelected == 2) return 4;
+    if (s_engSelected == 3) return kAimRows;
     return 2;
   }
-  switch (s_selected) {
+  switch (sel()) {
     case 0: return airflow_row_count(); // mode [/ 전열 방식] / fan [/ re-run pressure setup]
-    case 1: return 2; // reservation: type / time
+    case 1:  // reservation: tab + timer type / time, or tab + 4 entries, or the entry editor
+      if (s_schedTab == 0) return 3;
+      return s_weekEdit >= 0 ? kWeekFields : 1 + sched::kEntries;
     case 2: return 3; // wifi: pair / scan / disconnect
-    case 3: return 1; // filter: reset
+    case 3: return s_acMenu ? 2 : 1; // filter: [tabs /] reset
+    case SEC_AC: return ac_row_count();
     case 4: return 5; // clock: y/m/d/h/min
     case 5: return 1; // language
     default: return 1;
@@ -2314,6 +2959,8 @@ void panel_adjust(int delta) {
   if (s_mode == Mode::Engineer) {
     if (s_engSelected == 0) {
       change_id(delta);
+    } else if (s_engSelected == 3) {
+      aim_adjust(delta);
     } else if (s_engSelected == 2) {
       int d[4] = {};
       digits_from_pin(s_data.pin, d);
@@ -2326,7 +2973,7 @@ void panel_adjust(int delta) {
     return;
   }
 
-  switch (s_selected) {
+  switch (sel()) {
     case 0:
       // Local pick only - nothing is sent until OK (see handle_ok()).
       switch (airflow_row(s_panel_row)) {
@@ -2343,17 +2990,31 @@ void panel_adjust(int delta) {
       break;
     case 1: {
       const int steps = RC_RESERVE_MAX_MIN / RC_RESERVE_STEP_MIN;
-      if (s_panel_row == 0) {
+      if (s_schedTab == 1 && s_weekEdit >= 0) {
+        week_adjust(delta);
+      } else if (s_panel_row == 0) {
+        s_schedTab = wrap(s_schedTab + delta, 2);
+      } else if (s_schedTab == 1) {
+        // entry rows: Left/Right do nothing, OK edits
+      } else if (s_panel_row == 1) {
         s_data.resv_type = wrap(s_data.resv_type + delta, 4);
-      } else if (s_panel_row == 1 && s_data.resv_type <= 1) {
+      } else if (s_panel_row == 2 && s_data.resv_type <= 1) {
         const int idx = wrap(s_data.resv_min / RC_RESERVE_STEP_MIN - 1 + delta, steps);
         s_data.resv_min = (idx + 1) * RC_RESERVE_STEP_MIN;
       }
       break;
     }
+    case SEC_AC:
+      ac_adjust(delta);
+      break;
     case 3:
+      if (s_acMenu && s_panel_row == 0) {  // tab row
+        s_filterTab = wrap(s_filterTab + delta, 2);
+        s_acMsg = nullptr;
+        break;
+      }
       // Initial value fixed at 2,000 h for now (RC_FILTER_INIT_FIXED): OK only resets.
-      if (!RC_FILTER_INIT_FIXED) {
+      if (!RC_FILTER_INIT_FIXED && s_filterTab == 0) {
         s_data.filter_init = wrap(s_data.filter_init - RC_FILTER_INIT_MIN + delta,
                                   RC_FILTER_INIT_MAX - RC_FILTER_INIT_MIN + 1) + RC_FILTER_INIT_MIN;
       }
@@ -2400,6 +3061,14 @@ void panel_move_row(int delta) {
 
 bool is_in_panel() { return s_in_panel; }
 
+void ac_changed() {
+  sync_menu();
+  if (!s_screen || lv_scr_act() != s_screen) return;
+  const bool acPage = (s_mode == Mode::Outer && (sel() == SEC_AC || (sel() == SEC_FILTER && s_filterTab == 1))) ||
+                      (s_mode == Mode::Engineer && s_engSelected == 3);
+  if (acPage) refresh_content();
+}
+
 bool take_language_changed() {
   const bool changed = s_langChanged;
   s_langChanged = false;
@@ -2428,13 +3097,13 @@ void set_wifi_state(const WifiDto &state) {
   // Setup mode ended (connected, timed out): back to the status page.
   if (s_wifiView == WifiView::Qr && wasSetup && !state.setup) s_wifiView = WifiView::Main;
   if (s_breadcrumbWifi) lv_obj_set_style_opa(s_breadcrumbWifi, state.connected() ? LV_OPA_COVER : LV_OPA_40, 0);
-  if (s_screen && lv_scr_act() == s_screen && s_mode == Mode::Outer && s_selected == 2) refresh_content();
+  if (s_screen && lv_scr_act() == s_screen && s_mode == Mode::Outer && sel() == 2) refresh_content();
 }
 
 void handle_up() {
   if (wifi_key(Key::Up)) return;
   if (wizard_key(Key::Up)) return;
-  if (s_pinOpen && s_mode == Mode::Outer && s_selected == 6) {
+  if (s_pinOpen && s_mode == Mode::Outer && sel() == 6) {
     s_pinDigit[s_pinPos] = wrap(s_pinDigit[s_pinPos] + 1, 10);
     s_pinWrong = false;
     refresh_content();
@@ -2444,7 +3113,7 @@ void handle_up() {
     panel_adjust(1);
     return;
   }
-  if (s_in_panel && s_mode == Mode::Outer && s_selected == 4) {
+  if (s_in_panel && s_mode == Mode::Outer && sel() == 4) {
     panel_adjust(1);
     return;
   }
@@ -2459,7 +3128,7 @@ void handle_up() {
 void handle_down() {
   if (wifi_key(Key::Down)) return;
   if (wizard_key(Key::Down)) return;
-  if (s_pinOpen && s_mode == Mode::Outer && s_selected == 6) {
+  if (s_pinOpen && s_mode == Mode::Outer && sel() == 6) {
     s_pinDigit[s_pinPos] = wrap(s_pinDigit[s_pinPos] - 1, 10);
     s_pinWrong = false;
     refresh_content();
@@ -2469,7 +3138,7 @@ void handle_down() {
     panel_adjust(-1);
     return;
   }
-  if (s_in_panel && s_mode == Mode::Outer && s_selected == 4) {
+  if (s_in_panel && s_mode == Mode::Outer && sel() == 4) {
     panel_adjust(-1);
     return;
   }
@@ -2484,7 +3153,7 @@ void handle_down() {
 void handle_left() {
   if (wifi_key(Key::Left)) return;
   if (wizard_key(Key::Left)) return;
-  if (s_pinOpen && s_mode == Mode::Outer && s_selected == 6) {
+  if (s_pinOpen && s_mode == Mode::Outer && sel() == 6) {
     s_pinPos = wrap(s_pinPos - 1, 4);
     refresh_content();
     return;
@@ -2493,7 +3162,7 @@ void handle_left() {
     panel_move_row(-1);
     return;
   }
-  if (s_in_panel && s_mode == Mode::Outer && s_selected == 4) {
+  if (s_in_panel && s_mode == Mode::Outer && sel() == 4) {
     panel_move_row(-1);
     return;
   }
@@ -2503,7 +3172,7 @@ void handle_left() {
 void handle_right() {
   if (wifi_key(Key::Right)) return;
   if (wizard_key(Key::Right)) return;
-  if (s_pinOpen && s_mode == Mode::Outer && s_selected == 6) {
+  if (s_pinOpen && s_mode == Mode::Outer && sel() == 6) {
     s_pinPos = wrap(s_pinPos + 1, 4);
     refresh_content();
     return;
@@ -2512,7 +3181,7 @@ void handle_right() {
     panel_move_row(1);
     return;
   }
-  if (s_in_panel && s_mode == Mode::Outer && s_selected == 4) {
+  if (s_in_panel && s_mode == Mode::Outer && sel() == 4) {
     panel_move_row(1);
     return;
   }
@@ -2523,7 +3192,7 @@ void handle_ok() {
   if (wifi_key(Key::Ok)) return;
   if (wizard_key(Key::Ok)) return;
   if (s_in_panel) {
-    if (s_mode == Mode::Outer && s_selected == 0) {
+    if (s_mode == Mode::Outer && sel() == 0) {
       // AHU control: OK sends ONLY the focused row's command - Left/Right
       // only edited the local pick, nothing was sent yet. Stays in the
       // panel afterward (success or failure) so other rows can still be
@@ -2536,15 +3205,43 @@ void handle_ok() {
       }
       return;
     }
-    if (s_mode == Mode::Outer && s_selected == 1) {
-      // Reservation: OK sends from either row.
+    if (s_mode == Mode::Outer && sel() == 1 && s_schedTab == 1) {
+      if (s_weekEdit >= 0) week_close(true);
+      else if (s_panel_row >= 1) week_open(s_panel_row - 1);
+      refresh_content();
+      return;
+    }
+    if (s_mode == Mode::Outer && sel() == 1) {
+      // Timer: OK sends from any row.
       fire_reservation();
+      return;
+    }
+    if (s_mode == Mode::Engineer && s_engSelected == 3 && s_panel_row == kAimRowTest) {
+      s_aimTestRan = AcController::instance().requestTest();
+      ac_msg(s_aimTestRan ? nullptr : tr("연동이 꺼져 있어 테스트 불가", "Link is off: no test"), WARN);
+      refresh_content();
+      return;
+    }
+    if (s_mode == Mode::Engineer && s_engSelected == 3 && s_panel_row == kAimRowClear) {
+      AcController::instance().clearErrorHistory();
+      ac_msg(tr("에러 이력 삭제됨", "Error history cleared"), GOOD);
+      refresh_content();
+      return;
+    }
+    if (s_mode == Mode::Outer && sel() == 3 && s_acMenu && s_filterTab == 1) {
+      const aim::Result r = AcController::instance().clearFilterAlarm();
+      ac_msg(r == aim::Result::Ok || r == aim::Result::Unchanged ? tr("알림 해제 전송함", "Clear sent")
+                                                                  : tr("에어컨 제어 불가 · 통신 확인", "A/C not controllable"),
+             r == aim::Result::Ok || r == aim::Result::Unchanged ? GOOD : WARN);
+      s_in_panel = false;
+      s_panel_row = 0;
+      refresh_content();
       return;
     }
     leave_panel(true);
     return;
   }
-  if (s_mode == Mode::Outer && s_selected == 6) {
+  if (s_mode == Mode::Outer && sel() == 6) {
     if (!s_pinOpen) {
       pin_reset();
       s_pinOpen = true;
@@ -2559,14 +3256,20 @@ void handle_ok() {
     }
     return;
   }
+  if (s_mode == Mode::Outer && sel() == SEC_AC && !AcController::instance().snapshot().dataShown()) return;
   enter_panel();
 }
 
 bool handle_back() {
   if (wifi_key(Key::Back)) return true;
   if (wizard_key(Key::Back)) return true;
+  if (s_in_panel && s_mode == Mode::Outer && sel() == 1 && s_weekEdit >= 0) {
+    week_close(false);
+    refresh_content();
+    return true;
+  }
   if (s_in_panel) {
-    // AHU control (s_selected == 0) needs no special case here anymore:
+    // AHU control (sel() == 0) needs no special case here anymore:
     // the generic restore_data() below correctly discards only whatever
     // local pick was never sent - fire_mode/volume/clean() already lock
     // a sent field into s_snap the moment it's confirmed, so Back can't
@@ -2574,7 +3277,7 @@ bool handle_back() {
     leave_panel(false);
     return true;
   }
-  if (s_pinOpen && s_mode == Mode::Outer && s_selected == 6) {
+  if (s_pinOpen && s_mode == Mode::Outer && sel() == 6) {
     pin_reset();
     refresh_content();
     return true;

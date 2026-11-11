@@ -11,6 +11,17 @@
 
 namespace rs485_link {
 
-void init();
+void init();  // = start()
+
+// The AIM-A19N (Samsung link ON) needs this port as an 8E1 Modbus main:
+// stop() ends the task and removes the UART driver, start() brings the PC
+// protocol back exactly as at boot.
+void start();
+void stop();
+bool running();
+
+// ms since the last valid PC frame (UINT32_MAX = none since boot). The
+// Samsung auto-detect only probes the port while the PC side is quiet.
+unsigned long pcIdleMs();
 
 } // namespace rs485_link

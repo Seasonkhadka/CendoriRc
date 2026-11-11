@@ -21,7 +21,7 @@ namespace {
 // overwritten by the second call, silently orphaning the first design's
 // widgets (they'd stay on screen but never update again). Small fixed
 // arrays - one slot per design - so every setter below updates all of them.
-constexpr int kMaxInstances = 2;
+constexpr int kMaxInstances = 3;  // dash A, dash B, dash A AC split
 
 lv_obj_t *s_wifi_label[kMaxInstances] = {};
 lv_obj_t *s_wifi_icon[kMaxInstances] = {};

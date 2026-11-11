@@ -23,6 +23,8 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
+#include "aim/AcController.h"
+#include "sched/WeeklyScheduler.h"
 #include "io/ahu_link.h"
 #include "io/ahu_protocol.h"
 #include "io/backlight.h"
@@ -35,12 +37,14 @@
 #include "port/i2c_bus.h"
 #include "net/WifiController.h"
 #include "rc/AirIndex.h"
+#include "rc/RcConfig.h"
 #include "rc/RcController.h"
 #include "ui/ui_dashboard_chrome.h"
 #include "ui/ui_lang.h"
 #include "ui/ui_main_screen.h"
 #include "ui/ui_main_screen_v2.h"
 #include "ui/ui_main_screen_v3.h"
+#include "ui/ui_main_screen_samsung.h"
 #include "ui/ui_settings_screen.h"
 #include "ui/ui_theme.h"
 
@@ -101,9 +105,12 @@ using ui_lang::tr;
 static lv_obj_t *s_dashA = nullptr;      // circular gauges
 static lv_obj_t *s_dashB = nullptr;      // trend chart
 static lv_obj_t *s_dashC = nullptr;      // light glass design
+static lv_obj_t *s_dashS = nullptr;      // dash A / B with the AC connected (PPTX 261109): right side split
 static lv_obj_t *s_settingsScreen = nullptr;
 static int s_dashIndex = 0;              // 0 = dash A, 1 = dash B, 2 = dash C
 constexpr int kDashCount = 3;
+
+static bool samsungActive();
 
 // Set after a language change: the dashboards still show the old language
 // and are rebuilt the next time one is shown.
@@ -121,12 +128,63 @@ static void showDashboard() {
     refreshLocalSensors();
     logLvMem("after dashboard rebuild");
   }
-  lv_obj_t *const dash[kDashCount] = {s_dashA, s_dashB, s_dashC};
-  lv_scr_load(dash[s_dashIndex]);
+  // With the Samsung AC connected, dashboards A and B both show the split
+  // 냉난방 + 환기 right side (s_dashS); the left card is A's AQI gauge or B's
+  // trend chart (moved into s_dashS). Otherwise the normal A / B.
+  const bool ac = samsungActive();
+  const bool bOnAc = ac && s_dashIndex == 1;
+  ui_main_screen_samsung::show_own_aqi(!bOnAc);
+  ui_main_screen_v2::dock_trend_card(bOnAc ? ui_main_screen_samsung::mid_row() : nullptr,
+                                     ui_main_screen_samsung::left_card_width());
+  lv_obj_t *const dash[kDashCount] = {ac ? s_dashS : s_dashA, ac ? s_dashS : s_dashB, s_dashC};
+  if (lv_scr_act() != dash[s_dashIndex]) lv_scr_load(dash[s_dashIndex]);
 }
 
 static bool settingsIsOpen() {
   return lv_scr_act() == s_settingsScreen;
+}
+
+// Samsung AC connected (or its 통신 끊김 popup still due): dashboard A shows
+// the split right side. Not connected / 연동 OFF: the normal dashboard A.
+static bool samsungActive() {
+  const auto v = ui_main_screen_samsung::link_view();
+  return v == ui_main_screen_samsung::LINK_CONNECTED || v == ui_main_screen_samsung::LINK_LOST_POPUP;
+}
+
+// AIM-A19N state -> dashboard A's AC block (only on AcController events).
+static void acUiSync() {
+  static bool s_first = true;
+  const uint32_t ev = AcController::instance().takeEvents();
+  if (!ev && !s_first) return;
+  s_first = false;
+  ui_main_screen_samsung::set_ac(AcController::instance().snapshot());
+  ui_settings_screen::ac_changed();
+}
+
+static void stepDashboard(int dir) {
+  s_dashIndex = (s_dashIndex + kDashCount + dir) % kDashCount;
+  showDashboard();
+}
+
+// AC link state changed: dashboard A switches between its two forms. The
+// 통신 끊김 popup is an alarm: from dashboard C it brings the screen to A.
+static void samsungNav() {
+  using namespace ui_main_screen_samsung;
+  static int s_last = -1;
+  if (settingsIsOpen()) return;  // act when back on a dashboard
+  const int v = link_view();
+  // New AC error while on dashboard C: back to the AC dashboard (its popup).
+  if (error_popup_due() && s_dashIndex > 1 && samsungActive()) {
+    printf("[NAV] AC error -> dash 0\n");
+    s_dashIndex = 0;
+    showDashboard();
+  }
+  if (v == s_last) return;
+  s_last = v;
+  printf("[NAV] AC link view %d (0 off, 1 connected, 2 lost+popup, 3 lost) -> ", v);
+  if (v == LINK_LOST_POPUP && s_dashIndex > 1) s_dashIndex = 0;  // A and B both carry the popup
+  printf("dash %d, A = %s\n", s_dashIndex, samsungActive() ? "AC split" : "ERV");
+  showDashboard();
 }
 
 // Indoor AQI number 0-500 (worst sub-index) and colour from sensor-data
@@ -140,6 +198,7 @@ static AQI::Result refreshAirIndex(const RC::SensorCache &cache) {
   const int shown = r.level == AQI::NONE ? -1 : (int)std::lround(r.aqi);
   const char *label = tr(labelKo[r.level], labelEn[r.level]);
   ui_main_screen::set_aqi(shown, label, colors[r.level]);
+  ui_main_screen_samsung::set_aqi(shown, label, colors[r.level]);
   ui_main_screen_v2::set_aqi(shown, label, colors[r.level]);
   ui_main_screen_v3::set_aqi(shown, (int)r.level);
   return r;
@@ -169,6 +228,8 @@ static void refreshLocalSensors() {
                                          cache.hasTemp ? (int)(cache.humidity + 0.5f) : -1);
   ui_main_screen::set_indoor(cache.hasTemp ? cache.tempC : -99.0f,
                             cache.hasTemp ? (int)(cache.humidity + 0.5f) : -1);
+  ui_main_screen_samsung::set_indoor(cache.hasTemp ? cache.tempC : -99.0f,
+                                     cache.hasTemp ? (int)(cache.humidity + 0.5f) : -1);
   ui_main_screen_v2::set_indoor(cache.hasTemp ? cache.tempC : -99.0f,
                                cache.hasTemp ? (int)(cache.humidity + 0.5f) : -1);
   ui_main_screen_v3::set_indoor(cache.hasTemp ? cache.tempC : -99.0f,
@@ -220,6 +281,7 @@ static void uiRefresh(const RcDto &rc) {
   // auto -> the RC's own Table 4 result).
   ui_main_screen::set_mode_badge(modeBadge(rc));
   ui_main_screen_v2::set_mode_badge(modeBadge(rc));
+  ui_main_screen_samsung::set_erv(rc, modeBadge(rc));
   const uint8_t vol = rc.effectiveVolume();
   ui_main_screen::set_fan_level(vol);
   ui_main_screen_v2::set_fan_level(vol);
@@ -305,9 +367,11 @@ static void logLvMem(const char *what) {
 // and new side by side runs it out. Must not be called while a dashboard
 // is the active screen.
 static void buildDashboards() {
+  ui_main_screen_v2::dock_trend_card(nullptr);  // back into dashboard B before the screens go
   if (s_dashA) lv_obj_del(s_dashA);
   if (s_dashB) lv_obj_del(s_dashB);
   if (s_dashC) lv_obj_del(s_dashC);
+  if (s_dashS) lv_obj_del(s_dashS);
   ui_dashboard_chrome::reset();
   s_dashA = lv_obj_create(NULL);
   ui_main_screen::create(s_dashA);
@@ -315,6 +379,8 @@ static void buildDashboards() {
   ui_main_screen_v2::create(s_dashB);
   s_dashC = lv_obj_create(NULL);
   ui_main_screen_v3::create(s_dashC);
+  s_dashS = lv_obj_create(NULL);
+  ui_main_screen_samsung::create(s_dashS);
   ui_dashboard_chrome::set_wifi_connected(WifiController::instance().getState().connected());
   ui_main_screen_v3::set_wifi_connected(WifiController::instance().getState().connected());
   s_dashStale = false;
@@ -396,18 +462,17 @@ static void onButtonPress(touch::Button b) {
     return;
   }
 
-  // Dashboard
+  // Dashboard. Dashboard A's AC split form uses Up / Down / OK / Back itself.
+  if (s_dashIndex <= 1 && samsungActive() && ui_main_screen_samsung::handle_key(b)) return;  // A or B with the AC
   switch (b) {
     case touch::Button::Setting:
       lv_scr_load(s_settingsScreen);
       break;
     case touch::Button::Left:
-      s_dashIndex = (s_dashIndex + kDashCount - 1) % kDashCount;
-      showDashboard();
+      stepDashboard(-1);
       break;
     case touch::Button::Right:
-      s_dashIndex = (s_dashIndex + 1) % kDashCount;
-      showDashboard();
+      stepDashboard(+1);
       break;
     default:
       break;
@@ -578,7 +643,11 @@ static void appSetup() {
 
   // RS-485 to the monitoring PC (we answer as MAIN). Uses UART1 / GPIO17,18,48,
   // which the old ahu_link master code used - that one is no longer started.
-  rs485_link::init();
+  // Samsung link ON: the AIM-A19N (8E1 Modbus main) owns that port instead,
+  // AcController's task opens it; OFF: exactly as before.
+  AcController::instance().init();
+  weekly_scheduler::init();
+  if (!(AIM_SHARES_PC_PORT && AcController::instance().enabled())) rs485_link::init();
 
   // After NVS (RcController::init). Connects to the saved network, if any.
   WifiController::instance().setDataCallback(wifiRefresh);
@@ -648,7 +717,10 @@ static void appLoop() {
   if (sensors::poll()) refreshLocalSensors();
   RcController::instance().uiTick();
   WifiController::instance().uiTick();
+  acUiSync();
+  weekly_scheduler::tick();
   lv_timer_handler();
+  samsungNav();
   delay(5);
 }
 
