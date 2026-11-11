@@ -960,9 +960,10 @@ void build_filter_panel(lv_obj_t *parent) {
   lv_obj_set_flex_grow(info, 1);
   lv_obj_set_flex_flow(info, LV_FLEX_FLOW_COLUMN);
   lv_obj_set_flex_align(info, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
-  lv_obj_set_style_pad_row(info, 16, 0);
+  lv_obj_set_style_pad_row(info, tabs ? 8 : 16, 0);
 
   lv_obj_t *usage = make_plain(info);
+  lv_obj_set_size(usage, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
   lv_obj_set_flex_flow(usage, LV_FLEX_FLOW_COLUMN);
   make_label(usage, tr("누적 사용:", "Used:"), &ui_font_md, TEXT_SECONDARY);
   char hours_buf[20];
@@ -974,6 +975,7 @@ void build_filter_panel(lv_obj_t *parent) {
   make_label(usage, hours_buf, &ui_font_md, TEXT_PRIMARY);
 
   lv_obj_t *replace = make_plain(info);
+  lv_obj_set_size(replace, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
   lv_obj_set_flex_flow(replace, LV_FLEX_FLOW_COLUMN);
   make_label(replace, tr("잔여 시간:", "Remaining:"), &ui_font_md, TEXT_SECONDARY);
   lv_obj_t *dateRow = make_row(replace, LV_SIZE_CONTENT, LV_SIZE_CONTENT, 6);
