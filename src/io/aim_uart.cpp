@@ -4,6 +4,7 @@
 
 #include "driver/gpio.h"
 #include "driver/uart.h"
+#include "io/rs485_port.h"
 #include "freertos/FreeRTOS.h"
 
 namespace aim_uart {
@@ -14,25 +15,10 @@ constexpr int kRxBuf = 256;  // driver minimum is above the FIFO size (128)
 
 bool UartTransport::open() {
   if (m_open) return true;
-  const uart_port_t u = (uart_port_t)m_p.uart;
-  gpio_reset_pin((gpio_num_t)m_p.de);
-  gpio_set_direction((gpio_num_t)m_p.de, GPIO_MODE_OUTPUT);
-  gpio_set_level((gpio_num_t)m_p.de, 0);  // listen
-
-  uart_config_t cfg = {};
-  cfg.baud_rate = m_p.baud;
-  cfg.data_bits = UART_DATA_8_BITS;
-  cfg.parity = UART_PARITY_EVEN;
-  cfg.stop_bits = UART_STOP_BITS_1;
-  cfg.flow_ctrl = UART_HW_FLOWCTRL_DISABLE;
-  cfg.source_clk = UART_SCLK_DEFAULT;
-  if (uart_driver_install(u, kRxBuf, 0, 0, nullptr, 0) != ESP_OK) {
+  if (!rs485_port::open({m_p.uart, m_p.tx, m_p.rx, m_p.de}, m_p.baud, true, kRxBuf)) {
     printf("[AIM] UART%d driver install failed\n", m_p.uart);
     return false;
   }
-  uart_param_config(u, &cfg);
-  uart_set_pin(u, m_p.tx, m_p.rx, UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE);
-  uart_flush_input(u);
   m_open = true;
   printf("[AIM] UART%d %d 8E1 TX=%d RX=%d DE=%d open\n", m_p.uart, m_p.baud, m_p.tx, m_p.rx, m_p.de);
   return true;
@@ -40,8 +26,7 @@ bool UartTransport::open() {
 
 void UartTransport::close() {
   if (!m_open) return;
-  gpio_set_level((gpio_num_t)m_p.de, 0);
-  uart_driver_delete((uart_port_t)m_p.uart);
+  rs485_port::close({m_p.uart, m_p.tx, m_p.rx, m_p.de});
   m_open = false;
   printf("[AIM] UART%d closed\n", m_p.uart);
 }

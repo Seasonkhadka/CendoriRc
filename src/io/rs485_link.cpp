@@ -9,6 +9,7 @@
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "io/rs485_port.h"
 #include "rs485/Rs485Config.h"
 #include "rs485/Rs485Controller.h"
 #include "rs485/Rs485Service.h"
@@ -20,6 +21,7 @@ namespace {
 const char *TAG = "RS485";
 constexpr uart_port_t kUart = (uart_port_t)RS485_UART_NUM;
 constexpr int kRxBuf = 256;
+const rs485_port::Pins kPins = {RS485_UART_NUM, RS485_PIN_TX, RS485_PIN_RX, RS485_PIN_DE};
 int64_t s_lastBusMs = 0;
 int64_t s_lastPcMs = -1;  // last frame with a good checksum
 TaskHandle_t s_task = nullptr;
@@ -109,38 +111,23 @@ void stop() {
   if (!s_running) return;
   s_stopReq = true;
   for (int i = 0; i < 50 && s_running; i++) vTaskDelay(pdMS_TO_TICKS(10)); // task leaves within one read timeout
-  uart_driver_delete(kUart);
-  gpio_set_level((gpio_num_t)RS485_PIN_DE, 0);
+  rs485_port::close(kPins);
   printf("[RS485] PC protocol stopped (port handed over)\n");
 }
 
 void start() {
   if (s_running) return;
-  gpio_reset_pin((gpio_num_t)RS485_PIN_DE);
-  gpio_set_direction((gpio_num_t)RS485_PIN_DE, GPIO_MODE_OUTPUT);
-  gpio_set_level((gpio_num_t)RS485_PIN_DE, 0); // listen
-
-  uart_config_t cfg = {};
-  cfg.baud_rate = RS485_BAUD;
-  cfg.data_bits = UART_DATA_8_BITS;
-  cfg.parity = UART_PARITY_DISABLE;
-  cfg.stop_bits = UART_STOP_BITS_1;
-  cfg.flow_ctrl = UART_HW_FLOWCTRL_DISABLE;
-  cfg.source_clk = UART_SCLK_DEFAULT;
-  if (uart_driver_install(kUart, kRxBuf, 0, 0, nullptr, 0) != ESP_OK) {
+  if (!rs485_port::open(kPins, RS485_BAUD, false, kRxBuf)) {
     ESP_LOGE(TAG, "uart driver install failed");
     return;
   }
-  uart_param_config(kUart, &cfg);
-  uart_set_pin(kUart, RS485_PIN_TX, RS485_PIN_RX, UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE);
-  uart_flush_input(kUart);
 
   markBus();
   s_stopReq = false;
   s_running = true;
   if (xTaskCreatePinnedToCore(linkTask, "rs485", 4096, nullptr, 6, &s_task, 0) != pdPASS) {
     s_running = false;
-    uart_driver_delete(kUart);
+    rs485_port::close(kPins);
     ESP_LOGE(TAG, "task create failed");
     return;
   }
