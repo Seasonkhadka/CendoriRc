@@ -133,17 +133,6 @@ void requestLocked(bool on);
 void requestFanSpeed(uint8_t speed); // 0-3
 void requestCleanMode(bool on);
 
-// --- Diagnostic only, not part of the normal request/reply flow -----------
-// Sends ONE syntactically valid B5 frame (device id 0x00, all data bytes
-// 0x00) through the same low-level plc_link::sendBytes() path replyB5()
-// uses internally - but bypassing replyB5() and poll()/decode entirely, so
-// a single isolated TX can be correlated against whatever (if anything)
-// shows up in the RX log right after it, without waiting on a successful
-// decode (hasn't happened this session) or blending into repeated real
-// replies. Call this exactly once (e.g. one delayed call after boot) - it
-// is NOT meant to be looped or wired into poll().
-void sendDiagnosticProbeOnce();
-
 // What we're CURRENTLY asserting (or will, once a request*() above has
 // been called at least once) - for the UI to show its own pending state
 // rather than just MAIN's last-reported one.

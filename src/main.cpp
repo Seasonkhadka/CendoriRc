@@ -15,7 +15,6 @@
 
 #include <lvgl.h>
 
-#include "driver/uart.h"
 #include "esp_heap_caps.h"
 #include "esp_lcd_panel_ops.h"
 #include "esp_lcd_panel_rgb.h"
@@ -25,8 +24,6 @@
 
 #include "aim/AcController.h"
 #include "sched/WeeklyScheduler.h"
-#include "io/ahu_link.h"
-#include "io/ahu_protocol.h"
 #include "io/backlight.h"
 #include "io/plc_link.h"
 #include "io/plc_protocol.h"
@@ -479,57 +476,6 @@ static void onButtonPress(touch::Button b) {
   }
 }
 
-// D5 status poll for this PCB (id 0x64). Ignore IoT/other station frames.
-constexpr bool kAhuIdTestEnabled = false;
-// Real id is 0x62, not 0x64 - the id echoed in prior replies was never
-// proof of the unit's real address, it just mirrored whatever id we sent.
-constexpr uint8_t kAhuTestId = 0x62;
-
-// One-shot diagnostic: does MAIN react AT ALL to a single, isolated, clean
-// B5 transmit - independent of whether we ever successfully decode a D5/E5
-// first? plc_protocol::sendDiagnosticProbeOnce() sends exactly one valid B5
-// frame through the real GPIO19/Q5 path, then it's done - never looped.
-// Reset check: logResetReason() already runs first thing in app_main() on
-// EVERY boot, so if this TX browns out the board, the very next thing in
-// the capture will be a fresh "[BOOT] reset_reason=BROWNOUT" line - no
-// extra detection code needed, just watch for that line right after the
-// "[PLC] DIAG probe" line.
-// Already did its job this session (confirmed TX path is electrically
-// clean and safe, no brownout) - off now so it doesn't interleave with the
-// real decode+reply path below and confuse the capture.
-constexpr bool kPlcDiagProbeEnabled = false;
-
-// TEMPORARY diagnostic: listen on the RS-485 bus for durationMs WITHOUT
-// transmitting anything, to check whether the "B5 00 64 00 00 1E 00 00 00
-// CF" frame we keep getting back from E5/D5 is actually a reply to us, or
-// just station 0x64's own periodic broadcast landing in our listen window
-// regardless of what (or whether) we send. If the same bytes repeat here
-// on their own cadence with nothing transmitted, every "response" logged
-// by test_ahu_status_poll()/power_on() so far was never a reply at all.
-static void test_ahu_passive_listen(uint32_t durationMs) {
-  uart_flush_input(UART_NUM_1);
-  uint32_t start = millis();
-  while (millis() - start < durationMs) {
-    uint8_t b;
-    (void)uart_read_bytes(UART_NUM_1, &b, 1, 0);
-  }
-}
-
-static void test_ahu_status_poll() {
-  uint8_t frame[10] = {
-      0xD5, 0x00, kAhuTestId, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-  };
-  uint8_t parity = 0;
-  for (int i = 0; i < 9; i++) parity ^= frame[i];
-  frame[9] = parity;
-
-  for (int n = 1; n <= 3; n++) {
-    uint8_t resp[16] = {0};
-    (void)ahu_link::transact(frame, sizeof(frame), resp, sizeof(resp));
-    delay(500);
-  }
-}
-
 static void appSetup() {
   // Q5 first: USB-JTAG on GPIO19 would otherwise load PLC+ and kill 5V
   // before the panel ever comes up. Then a dim backlight so a PLC-only
@@ -641,8 +587,7 @@ static void appSetup() {
   plc_link::init();
   plc_protocol::init();
 
-  // RS-485 to the monitoring PC (we answer as MAIN). Uses UART1 / GPIO17,18,48,
-  // which the old ahu_link master code used - that one is no longer started.
+  // RS-485 to the monitoring PC (we answer as MAIN). Uses UART1 / GPIO17,18,48.
   // Samsung link ON: the AIM-A19N (8E1 Modbus main) owns that port instead,
   // AcController's task opens it; OFF: exactly as before.
   AcController::instance().init();
@@ -655,29 +600,6 @@ static void appSetup() {
 }
 
 static void appLoop() {
-  // D5 poll after the serial monitor is usually open.
-  if (kAhuIdTestEnabled) {
-    static bool s_passiveListenDone = false;
-    if (!s_passiveListenDone && millis() >= 3000) {
-      s_passiveListenDone = true;
-      test_ahu_passive_listen(4000);
-    }
-
-    static bool s_idTestDone = false;
-    if (!s_idTestDone && millis() >= 8000) {
-      s_idTestDone = true;
-      test_ahu_status_poll();
-    }
-  }
-
-  if (kPlcDiagProbeEnabled) {
-    static bool s_diagDone = false;
-    if (!s_diagDone && millis() >= 5000) {
-      s_diagDone = true;
-      plc_protocol::sendDiagnosticProbeOnce();
-    }
-  }
-
   // Protocol provider's RX idle-state check, second sample: same read as
   // plc_link::init()'s boot-time log, but taken once the PLC bus has had
   // time to settle (10s in), to see whether the idle level differs from

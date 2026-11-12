@@ -74,11 +74,6 @@ bool isKnownHeader(uint8_t h) {
          h == PLC::D8 || h == PLC::D9 || h == PLC::A6;
 }
 
-uint8_t checksum5(uint8_t h, uint8_t d1, uint8_t d2, uint8_t d3, uint8_t d4) {
-  uint8_t sum = (uint8_t)(h + d1 + d2 + d3 + d4);
-  return (uint8_t)(0 - sum);
-}
-
 
 // All PLC frame structs (d5e5b5/d6b6/d7e7b7/d8/b8/d9/a6/c5) share the same
 // header/data1/data2/data3/data4/checksum field layout - these convert
@@ -440,33 +435,6 @@ void requestCleanMode(bool on) {
   ensureDesiredSeeded();
   s_desired.cleanMode = on;
   markUserCommand();
-}
-
-// Diagnostic only - see header comment. Deliberately does NOT call
-// replyB5(), does NOT touch s_desired/s_snap, and is never invoked from
-// poll() - the only caller is a one-shot trigger in main.cpp. The static
-// guard enforces "exactly once" even on an accidental second call, since a
-// surprise second TX would contaminate the one-send isolation this exists
-// to provide.
-void sendDiagnosticProbeOnce() {
-  static bool s_fired = false;
-  if (s_fired) {
-    printf("[PLC] DIAG probe already sent once - ignoring repeat call\n");
-    return;
-  }
-  s_fired = true;
-
-  PLC::d5e5b5 probe;
-  probe.header = PLC::B5;
-  probe.checksum = checksum5(probe.header, probe.data1, probe.data2, probe.data3, probe.data4);
-  uint8_t frame[6];
-  frameToBytes(probe, frame);
-
-  int64_t t0 = esp_timer_get_time();
-  bool ok = plc_link::sendBytes(frame, sizeof(frame));
-  printf("[PLC] DIAG probe t=%lldus %s %02X %02X %02X %02X %02X %02X\n",
-         (long long)t0, ok ? "TX ->" : "TX FAIL", frame[0], frame[1], frame[2],
-         frame[3], frame[4], frame[5]);
 }
 
 const Desired &desired() { return s_desired; }

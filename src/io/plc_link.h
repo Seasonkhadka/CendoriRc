@@ -1,7 +1,7 @@
 /*
  * PLC (power-line communication) transport to the ERV MainControl, over
  * UART2. This is the "internal protocol" (메인 ↔ R/C) path - separate from
- * ahu_link's RS-485 "external protocol" path, and NOT interchangeable
+ * the RS-485 port (PC protocol / Samsung AIM), and NOT interchangeable
  * with it. Per schematic trace (CD-WD-RMC-V1.0-SCH-260811, sheet 1, U7
  * pins), confirmed directly off a cropped screenshot:
  *   PLC-TX = GPIO19 -> Q5, switches the rectified PLC+/PLC- power node
@@ -13,9 +13,7 @@
  *
  * Per the internal protocol doc (대외비_ERV 내부 프로토콜 V3.2), MainControl
  * is the master on this link: it polls, and the Room Controller (this
- * board) is the slave that listens and replies. That is the opposite
- * role from ahu_link/ahu_protocol, which act as master against
- * MainControl's separate RS-485 port.
+ * board) is the slave that listens and replies.
  *
  * RX is always on GPIO20. GPIO19 (Q5) stays a GPIO LOW except for the
  * short window in sendBytes() - idle-high UART TX on 19 would load PLC+
