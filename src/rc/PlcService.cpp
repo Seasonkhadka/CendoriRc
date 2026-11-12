@@ -4,6 +4,8 @@
 #include <cstdio>
 
 #include "RcConfig.h"
+#include "port/hex.h"
+#include <string.h>
 
 namespace {
 
@@ -114,12 +116,8 @@ PLC::b8 PlcService::makeB8(const RC::SensorCache& sensor) {
 }
 
 std::string PlcService::toHex(const uint8_t* buf, size_t len) {
-	std::string out;
-	out.reserve(len * 3);
-	char tmp[4];
-	for( size_t i = 0 ; i < len ; i++ ) {
-		snprintf(tmp, sizeof(tmp), i == 0 ? "%02X" : " %02X", buf[i]);
-		out += tmp;
-	}
+	std::string out(len * 3 + 1, '\0');
+	hex::toHex(buf, len, &out[0], out.size());
+	out.resize(strlen(out.c_str()));
 	return out;
 }

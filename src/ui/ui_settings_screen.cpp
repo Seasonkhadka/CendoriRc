@@ -8,6 +8,7 @@
 #include "ui_settings_screen.h"
 #include "ui_theme.h"
 #include "ui_widgets.h"
+#include "ui_ac_text.h"
 #include "ui_icons.h"
 #include "ui_soft_bg.h"
 #include "fonts/ui_fonts.h"
@@ -1630,10 +1631,10 @@ const char *s_acMsg = nullptr;   // result line on the AC pages
 uint32_t s_acMsgColor = TEXT_SECONDARY;
 bool s_aimTestRan = false;       // 통신 테스트 started from the engineer page
 
-const char *const kAcModeKo[5] = {"자동", "냉방", "제습", "송풍", "난방"};
-const char *const kAcModeEn[5] = {"Auto", "Cool", "Dry", "Fan", "Heat"};
-const char *const kAcFanKo[4] = {"자동", "미풍", "약풍", "강풍"};
-const char *const kAcFanEn[4] = {"Auto", "Breeze", "Low", "High"};
+using ui_ac_text::kModeKo;
+using ui_ac_text::kModeEn;
+using ui_ac_text::kFanKo;
+using ui_ac_text::kFanEn;
 
 aim::AcState ac_snap() { return AcController::instance().snapshot(); }
 
@@ -1657,8 +1658,9 @@ int ac_temp_min(int mode) {
 }
 
 void fmt_x10(char *buf, size_t n, int x10) {
-  const int a = x10 < 0 ? -x10 : x10;
-  snprintf(buf, n, "%s%d.%d°C", x10 < 0 ? "-" : "", a / 10, a % 10);
+  char t[16];
+  ui_ac_text::formatX10(t, sizeof(t), x10);
+  snprintf(buf, n, "%s°C", t);
 }
 
 // One-line status card: link · room temp · error · last result.
@@ -1753,7 +1755,7 @@ void build_ac_panel(lv_obj_t *parent) {
       }
       case AC_MODE: {
         lv_obj_t *r = make_choice_card(parent, h, tr("운전 모드", "Mode"), f);
-        for (int m = 0; m < 5; m++) make_choice(r, tr(kAcModeKo[m], kAcModeEn[m]), m == s_data.ac_mode, 0);
+        for (int m = 0; m < 5; m++) make_choice(r, tr(kModeKo[m], kModeEn[m]), m == s_data.ac_mode, 0);
         break;
       }
       case AC_TEMP: {
@@ -1771,7 +1773,7 @@ void build_ac_panel(lv_obj_t *parent) {
       case AC_FAN: {
         lv_obj_t *r = make_choice_card(parent, h, tr("바람세기", "Fan speed"), f);
         for (int k = 0; k < AIM_FAN_STEPS && k < 4; k++)
-          make_choice(r, tr(kAcFanKo[k], kAcFanEn[k]), k == s_data.ac_fan, 0);
+          make_choice(r, tr(kFanKo[k], kFanEn[k]), k == s_data.ac_fan, 0);
         break;
       }
       case AC_SWING: {

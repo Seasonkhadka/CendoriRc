@@ -17,6 +17,7 @@
 #include "ui_lang.h"
 #include "ui_theme.h"
 #include "ui_widgets.h"
+#include "ui_ac_text.h"
 
 using namespace ui_theme;
 using ui_lang::tr;
@@ -29,13 +30,13 @@ namespace ui_main_screen_samsung {
 namespace {
 
 constexpr int kModes = 5;
-const char *const kAcKo[kModes] = {"자동", "냉방", "제습", "송풍", "난방"};
-const char *const kAcEn[kModes] = {"Auto", "Cool", "Dry", "Fan", "Heat"};
+using ui_ac_text::kModeKo;
+using ui_ac_text::kModeEn;
+using ui_ac_text::kFanKo;
+using ui_ac_text::kFanEn;
+using ui_ac_text::formatX10;
 const char *const kAcUp[kModes] = {"AUTO", "COOL", "DRY", "FAN", "HEAT"};
 const uint32_t kAcColor[kModes] = {0x7DEEFA, 0x5B9BFF, 0x34D399, 0xC5D0E0, 0xFF9440};
-// ⚠ AIM_FAN_STEPS labels, to verify on site
-const char *const kFanKo[AIM_FAN_STEPS] = {"자동", "미풍", "약풍", "강풍"};
-const char *const kFanEn[AIM_FAN_STEPS] = {"Auto", "Breeze", "Low", "High"};
 const char *const kLvlKo[4] = {"정지", "약", "중", "강"};
 const char *const kLvlEn[4] = {"Off", "Low", "Mid", "High"};
 
@@ -184,11 +185,6 @@ void show(lv_obj_t *o, bool on) {
   else lv_obj_add_flag(o, LV_OBJ_FLAG_HIDDEN);
 }
 
-void fmt_temp10(char *buf, size_t n, int t10) {
-  const int a = t10 < 0 ? -t10 : t10;
-  snprintf(buf, n, "%s%d.%d", t10 < 0 ? "-" : "", a / 10, a % 10);
-}
-
 int temp_min(int mode) { return aim::AimClient::tempMinX10((Mode)mode); }
 
 void clamp_edit_temp() {
@@ -237,11 +233,11 @@ void render_ac() {
     lv_label_set_text(s_acTemp, "--");
   } else {
     if (ui_lang::en()) snprintf(buf, sizeof(buf), "%s", kAcUp[mode]);
-    else snprintf(buf, sizeof(buf), "%s (%s)", kAcKo[mode], kAcUp[mode]);
+    else snprintf(buf, sizeof(buf), "%s (%s)", kModeKo[mode], kAcUp[mode]);
     lv_label_set_text(s_acBadge, buf);
     lv_obj_set_style_bg_color(s_acDot, c(kAcColor[mode]), 0);
     if (mode == (int)Mode::Fan) snprintf(buf, sizeof(buf), "--");  // 송풍: no set temp
-    else fmt_temp10(buf, sizeof(buf), temp);
+    else formatX10(buf, sizeof(buf), temp);
     lv_label_set_text(s_acTemp, buf);
   }
   lv_obj_set_style_opa(s_acTempSlot, data && mode == (int)Mode::Fan ? LV_OPA_30 : LV_OPA_COVER, 0);
@@ -253,7 +249,7 @@ void render_ac() {
   }
 
   char t[16];
-  if (data && (a.validMask & aim::bit(aim::R_ROOM))) fmt_temp10(t, sizeof(t), a.roomX10());
+  if (data && (a.validMask & aim::bit(aim::R_ROOM))) formatX10(t, sizeof(t), a.roomX10());
   else snprintf(t, sizeof(t), "--");
   snprintf(buf, sizeof(buf), tr("실내 %s°C (에어컨 센서)", "Indoor %s°C (AC sensor)"), t);
   lv_label_set_text(s_acIndoor, buf);
@@ -348,11 +344,11 @@ void render_top() {
   } else {
     const int m = (int)a.mode();
     if (m == (int)Mode::Fan) {
-      snprintf(ac, sizeof(ac), "%s", tr(kAcKo[m], kAcEn[m]));
+      snprintf(ac, sizeof(ac), "%s", tr(kModeKo[m], kModeEn[m]));
     } else {
       char t[12];
-      fmt_temp10(t, sizeof(t), a.setX10());
-      snprintf(ac, sizeof(ac), "%s %s°C", tr(kAcKo[m], kAcEn[m]), t);
+      formatX10(t, sizeof(t), a.setX10());
+      snprintf(ac, sizeof(ac), "%s %s°C", tr(kModeKo[m], kModeEn[m]), t);
     }
   }
   snprintf(buf, sizeof(buf), "%s · %s", ac, s_erv.known ? s_erv.badge : "--");

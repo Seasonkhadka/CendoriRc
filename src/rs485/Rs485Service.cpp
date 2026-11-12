@@ -4,6 +4,7 @@
 
 #include "rc/RcConfig.h"
 #include "Rs485Config.h"
+#include "port/hex.h"
 
 namespace {
 
@@ -208,11 +209,7 @@ bool buildReply(const RS485::Frame& req, uint8_t group, uint8_t id, const RcDto&
 }
 
 void toHex(const RS485::Frame& f, char* buf, int len) {
-	const uint8_t* p = (const uint8_t*)&f;
-	int n = 0;
-	for( int i = 0 ; i < RS485::FRAME_LEN && n + 3 < len ; i++ ) {
-		n += snprintf(buf + n, len - n, i ? " %02X" : "%02X", p[i]);
-	}
+	hex::toHex((const uint8_t*)&f, RS485::FRAME_LEN, buf, len > 0 ? (size_t)len : 0);
 }
 
 } // namespace Rs485Service

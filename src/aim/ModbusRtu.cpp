@@ -2,6 +2,7 @@
 
 #include <stdio.h>
 #include <string.h>
+#include "port/hex.h"
 
 namespace modbus {
 
@@ -122,10 +123,6 @@ Status parseReply(const uint8_t *req, size_t reqLen, const uint8_t *rx, size_t r
   return Status::Ok;
 }
 
-void toHex(const uint8_t *data, size_t n, char *buf, size_t bufLen) {
-  size_t o = 0;
-  if (bufLen) buf[0] = 0;
-  for (size_t i = 0; i < n && o + 4 <= bufLen; i++) o += snprintf(buf + o, bufLen - o, i ? " %02X" : "%02X", data[i]);
-}
+void toHex(const uint8_t *data, size_t n, char *buf, size_t bufLen) { hex::toHex(data, n, buf, bufLen); }
 
 }  // namespace modbus
