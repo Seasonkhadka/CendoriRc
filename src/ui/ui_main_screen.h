@@ -17,9 +17,6 @@ lv_obj_t *create(lv_obj_t *parent);
 void set_aqi(int aqi, const char *label, uint32_t color);
 void set_indoor(float temp_c, int humidity_pct);
 
-// --- Heat-recovery card ---
-void set_humidify_reservation(int hour24, int minute);
-
 // Live RC state: mode badge, fan level 0-3, and the active-state VSP
 // (0.05 V units; 0 = fan stopped / no voltage).
 void set_mode_badge(const char *text);

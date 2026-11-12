@@ -83,6 +83,4 @@ void setBrightness(uint8_t percent) {
   if (s_on && !s_ramping) writeDuty(dutyForBrightness());
 }
 
-bool isOn() { return s_on; }
-
 } // namespace backlight

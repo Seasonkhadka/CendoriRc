@@ -354,11 +354,4 @@ void set_fan_vsp(int supply_units, int exhaust_units) {
   }
 }
 
-void set_humidify_reservation(int hour24, int minute) {
-  if (!s_reservation_label) return;
-  char buf[24];
-  snprintf(buf, sizeof(buf), "%s %02d:%02d", tr("예약", "Reserve"), hour24, minute);
-  lv_label_set_text(s_reservation_label, buf);
-}
-
 } // namespace ui_main_screen

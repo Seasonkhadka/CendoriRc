@@ -23,14 +23,6 @@ uint8_t PlcService::makeChecksum(const uint8_t* buf) {
 	return (uint8_t)(0x100 - sum);	// 2의 보수
 }
 
-bool PlcService::checkChecksum(const uint8_t* buf) {
-	uint8_t sum = 0;
-	for( int i = 0 ; i < PLC::FRAME_LEN ; i++ ) {
-		sum += buf[i];
-	}
-	return sum == 0;
-}
-
 uint8_t PlcService::encodeReserve(uint16_t minutes) {
 	uint32_t v = ((uint32_t)minutes + RC_RESERVE_TX_UNIT_MIN - 1) / RC_RESERVE_TX_UNIT_MIN;
 	if( v > RC_RESERVE_TX_MAX ) v = RC_RESERVE_TX_MAX;

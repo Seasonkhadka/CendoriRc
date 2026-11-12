@@ -15,7 +15,6 @@ AirLevel level4(int v, int good, int normal, int bad) {
 
 }
 
-AirLevel levelVocPpb(int ppb) { return level4(ppb, 220, 660, 2200); }
 AirLevel levelCo2(int ppm) { return level4(ppm, 700, 1000, 1500); }
 AirLevel levelPm25(int ug) { return level4(ug, 15, 35, 75); }
 AirLevel levelPm10(int ug) { return level4(ug, 30, 80, 120); }

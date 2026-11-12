@@ -34,8 +34,6 @@ void init();
 void poll(); // call every loop() iteration
 
 bool isPressed(Button b);
-bool justPressed(Button b);
-
 // Registers a callback fired once per button on the press edge.
 void onPress(Callback cb);
 

@@ -443,44 +443,6 @@ lv_obj_t *make_mode_option(lv_obj_t *parent, const char *main_text, const char *
   return pill;
 }
 
-// A plain fan-level option inside a shared row card - selected shows a
-// glowing pill with a bullet, unselected is just dim/plain text.
-lv_obj_t *make_level_option(lv_obj_t *parent, const char *main_text, const char *sub_text, bool selected) {
-  lv_obj_t *slot = make_plain(parent);
-  lv_obj_set_size(slot, LV_PCT(100), LV_PCT(100));
-  lv_obj_set_flex_grow(slot, 1);
-  lv_obj_set_flex_align(slot, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-
-  lv_obj_t *pill = make_plain(slot);
-  lv_obj_set_size(pill, LV_SIZE_CONTENT, LV_PCT(82));
-  lv_obj_set_style_pad_hor(pill, 14, 0);
-  lv_obj_set_style_radius(pill, 12, 0);
-  lv_obj_set_style_bg_opa(pill, selected ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
-  lv_obj_set_style_bg_color(pill, c(PILL_BG), 0);
-  if (selected) {
-    lv_obj_set_style_shadow_width(pill, 14, 0);
-    lv_obj_set_style_shadow_color(pill, c(PILL_GLOW), 0);
-    lv_obj_set_style_shadow_opa(pill, LV_OPA_40, 0);
-  }
-  lv_obj_set_flex_flow(pill, LV_FLEX_FLOW_COLUMN);
-  lv_obj_set_flex_align(pill, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-
-  if (selected) {
-    lv_obj_t *top = make_row(pill, LV_SIZE_CONTENT, LV_SIZE_CONTENT, 4);
-    lv_obj_t *dot = lv_obj_create(top);
-    lv_obj_remove_style_all(dot);
-    lv_obj_set_size(dot, 8, 8);
-    lv_obj_set_style_radius(dot, LV_RADIUS_CIRCLE, 0);
-    lv_obj_set_style_bg_opa(dot, LV_OPA_COVER, 0);
-    lv_obj_set_style_bg_color(dot, c(PILL_TEXT), 0);
-    make_label(top, main_text, &ui_font_sm, PILL_TEXT);
-  } else {
-    make_label(pill, main_text, &ui_font_sm, TEXT_PRIMARY);
-  }
-  if (sub_text[0]) make_label(pill, sub_text, &ui_font_xs, selected ? PILL_TEXT_SUB : TEXT_DIM);
-  return slot;
-}
-
 // Small status strip shared by the Airflow and Schedule panels: shows
 // "sending...", the last send result, or idle - never silent about which
 // of the three it is.
@@ -2089,14 +2051,6 @@ void aim_save() {
 
 // ---- Placeholder sections (not yet designed) --------------------------
 
-void build_placeholder_panel(lv_obj_t *parent, const char *label) {
-  lv_obj_t *card = make_card(parent, CARD_BG);
-  lv_obj_set_size(card, LV_PCT(100), LV_PCT(100));
-  lv_obj_set_flex_grow(card, 1);
-  lv_obj_set_flex_align(card, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-  make_label(card, label, &ui_font_sm, TEXT_DIM);
-}
-
 // ---- Engineer Mode (nested sub-area) -----------------------------------
 
 void make_pin_boxes(lv_obj_t *parent, const int digits[4], int pos, bool reveal) {
@@ -2339,7 +2293,7 @@ void restyle_eng_menu_item(int idx) {
   bool selected = (idx == s_engSelected);
   lv_obj_set_style_border_color(s_engMenuCards[idx], c(selected ? ACCENT_CYAN : 0xFFFFFF), 0);
   lv_obj_set_style_border_width(s_engMenuCards[idx], selected ? 2 : 1, 0);
-  lv_obj_set_style_bg_opa(s_engMenuCards[idx], selected ? LV_OPA_COVER : GLASS_OPA, 0);
+  lv_obj_set_style_bg_opa(s_engMenuCards[idx], selected ? (lv_opa_t)LV_OPA_COVER : GLASS_OPA, 0);
   lv_obj_set_style_shadow_width(s_engMenuCards[idx], selected ? 12 : 0, 0);
   lv_obj_set_style_shadow_color(s_engMenuCards[idx], c(PILL_GLOW), 0);
   lv_obj_set_style_shadow_opa(s_engMenuCards[idx], LV_OPA_60, 0);
@@ -2441,7 +2395,7 @@ void restyle_menu_item(int idx) {
   lv_obj_set_style_border_color(s_menuCards[idx], c(selected ? ACCENT_CYAN : 0xFFFFFF), 0);
   lv_obj_set_style_border_width(s_menuCards[idx], selected ? 2 : 1, 0);
   lv_obj_set_style_bg_color(s_menuCards[idx], c(CARD_BG), 0);
-  lv_obj_set_style_bg_opa(s_menuCards[idx], selected ? LV_OPA_COVER : GLASS_OPA, 0);
+  lv_obj_set_style_bg_opa(s_menuCards[idx], selected ? (lv_opa_t)LV_OPA_COVER : GLASS_OPA, 0);
   lv_obj_set_style_shadow_width(s_menuCards[idx], selected ? 12 : 0, 0);
   lv_obj_set_style_shadow_color(s_menuCards[idx], c(PILL_GLOW), 0);
   lv_obj_set_style_shadow_opa(s_menuCards[idx], LV_OPA_60, 0);
@@ -2776,8 +2730,6 @@ void select_prev() {
   }
 }
 
-bool is_in_engineer() { return s_mode == Mode::Engineer; }
-
 void enter_engineer() {
   if (s_mode != Mode::Outer || sel() != 6) return; // only from the Engineer Mode portal
   pin_reset();
@@ -3062,8 +3014,6 @@ void panel_move_row(int delta) {
   s_panel_row = wrap(s_panel_row + delta, panel_row_count());
   refresh_content();
 }
-
-bool is_in_panel() { return s_in_panel; }
 
 void ac_changed() {
   sync_menu();

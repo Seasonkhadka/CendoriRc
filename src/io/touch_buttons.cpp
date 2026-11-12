@@ -11,7 +11,6 @@ constexpr uint8_t kBtnCount = static_cast<uint8_t>(Button::Count);
 constexpr uint8_t kDebounceMs = 30;
 
 bool s_pressed[kBtnCount] = {};
-bool s_justPressed[kBtnCount] = {};
 uint32_t s_lastChangeMs[kBtnCount] = {};
 Callback s_callback = nullptr;
 
@@ -42,14 +41,12 @@ void poll() {
 
   for (uint8_t i = 0; i < kBtnCount; i++) {
     bool raw = mask & (1 << i);
-    s_justPressed[i] = false;
 
     if (raw != s_pressed[i]) {
       if (now - s_lastChangeMs[i] >= kDebounceMs) {
         s_pressed[i] = raw;
         s_lastChangeMs[i] = now;
         if (raw) {
-          s_justPressed[i] = true;
           if (s_callback) s_callback(static_cast<Button>(i));
         }
       }
@@ -60,8 +57,6 @@ void poll() {
 }
 
 bool isPressed(Button b) { return s_pressed[static_cast<uint8_t>(b)]; }
-bool justPressed(Button b) { return s_justPressed[static_cast<uint8_t>(b)]; }
-
 void onPress(Callback cb) { s_callback = cb; }
 
 } // namespace touch

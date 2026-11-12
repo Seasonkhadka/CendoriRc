@@ -17,8 +17,6 @@ void init();  // = start()
 // protocol back exactly as at boot.
 void start();
 void stop();
-bool running();
-
 // ms since the last valid PC frame (UINT32_MAX = none since boot). The
 // Samsung auto-detect only probes the port while the PC side is quiet.
 unsigned long pcIdleMs();

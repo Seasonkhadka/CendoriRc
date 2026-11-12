@@ -34,7 +34,6 @@ public:
 	/**
 	 * @brief 수신 프레임 체크섬 확인
 	 */
-	static bool checkChecksum(const uint8_t* buf);
 
 	/**
 	 * @brief 예약 분 -> B5 Data4 값 (RC_RESERVE_TX_UNIT_MIN 단위, 올림)

@@ -7,8 +7,6 @@
 
 #include <VOCGasIndexAlgorithm.h>
 
-#include "nvs.h"
-#include "nvs_flash.h"
 
 #include "port/co_adc.h"
 #include "port/esp_time.h"
@@ -354,31 +352,10 @@ bool readRTC() {
   return true;
 }
 
-// Firmware build time (the build PC's local time). scripts/stamp_build_time.py
-// touches this file before every build so __DATE__/__TIME__ stay current.
+// RTC date/time (24-hour, local).
 struct DateTime {
   int year, month, day, hour, minute, second;
 };
-
-DateTime buildTime() {
-  static const char kMonths[] = "JanFebMarAprMayJunJulAugSepOctNovDec";
-  char mon[4] = {};
-  memcpy(mon, __DATE__, 3);
-  const char *p = strstr(kMonths, mon);
-  DateTime t;
-  t.month = p ? (int)(p - kMonths) / 3 + 1 : 1;
-  t.day = atoi(__DATE__ + 4);
-  t.year = atoi(__DATE__ + 7);
-  t.hour = atoi(__TIME__);
-  t.minute = atoi(__TIME__ + 3);
-  t.second = atoi(__TIME__ + 6);
-  return t;
-}
-
-// Comparable minute stamp, yyyymmddhhmm.
-long long stamp(const DateTime &t) {
-  return ((((long long)t.year * 100 + t.month) * 100 + t.day) * 100 + t.hour) * 100 + t.minute;
-}
 
 // 1 = Monday ... 7 = Sunday (Sakamoto).
 int weekday(int y, int m, int d) {
@@ -408,52 +385,6 @@ bool rtcWrite(const DateTime &t) {
   if (!i2c_bus::writeBytes(kAddrRTC, regs, sizeof(regs))) return false;
   uint8_t start[2] = {0x00, (uint8_t)(0x80 | dec2bcd(t.second))};
   return i2c_bus::writeBytes(kAddrRTC, start, sizeof(start));
-}
-
-// True the first time a given firmware build boots (its __DATE__ __TIME__
-// differs from the one saved in NVS); saves the new one.
-bool isNewBuild() {
-  static const char kBuild[] = __DATE__ " " __TIME__;
-  esp_err_t err = nvs_flash_init();
-  if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
-    nvs_flash_erase();
-    err = nvs_flash_init();
-  }
-  if (err != ESP_OK) return false;
-  nvs_handle_t h;
-  if (nvs_open("rtc", NVS_READWRITE, &h) != ESP_OK) return false;
-  char saved[sizeof(kBuild)] = {};
-  size_t len = sizeof(saved);
-  const bool same = nvs_get_str(h, "build", saved, &len) == ESP_OK && strcmp(saved, kBuild) == 0;
-  if (!same) {
-    nvs_set_str(h, "build", kBuild);
-    nvs_commit(h);
-  }
-  nvs_close(h);
-  return !same;
-}
-
-// The RTC is set to the firmware build time (the build PC's clock) on the
-// first boot of every new build, whatever it held before, and on any boot
-// where it is behind the build time (never set, or lost power without a
-// battery). Otherwise the running RTC is kept.
-void rtcSetIfBehindBuild() {
-  if (!readRTC()) {
-    printf("[SEN] RTC read FAIL (no MCP7940 at 0x%02X?)\n", kAddrRTC);
-    return;
-  }
-  const DateTime rtc = {s_cache.year, s_cache.month, s_cache.day, s_cache.hour, s_cache.minute, s_cache.second};
-  const DateTime build = buildTime();
-  const bool newBuild = isNewBuild();
-  if (!newBuild && stamp(rtc) >= stamp(build)) {
-    printf("[SEN] RTC %04d-%02d-%02d %02d:%02d OK\n", rtc.year, rtc.month, rtc.day, rtc.hour, rtc.minute);
-    return;
-  }
-  const bool ok = rtcWrite(build);
-  printf("[SEN] RTC %04d-%02d-%02d %02d:%02d %s -> set %04d-%02d-%02d %02d:%02d:%02d %s\n", rtc.year,
-         rtc.month, rtc.day, rtc.hour, rtc.minute, newBuild ? "new build" : "behind build time", build.year,
-         build.month, build.day, build.hour, build.minute, build.second, ok ? "OK" : "FAIL");
-  readRTC();
 }
 
 // ---- CO (analog, via the op-amp conditioning circuit on GPIO8) --------
@@ -633,7 +564,6 @@ bool hasCo2() { return s_cache.co2Valid; }
 int getCo2Ppm() { return s_cache.co2Ppm; }
 
 bool hasVocRaw() { return s_cache.vocValid; }
-uint16_t getVocRaw() { return s_cache.vocRaw; }
 int getVocIndex() { return s_cache.vocIndex; }
 int getTvocUg() { return s_cache.tvocUg; }
 int getTvocPpb() { return s_cache.tvocPpb; }
@@ -647,7 +577,6 @@ bool setRtcTime(int year, int month, int day, int hour, int minute, int second) 
 }
 int getHour24() { return s_cache.hour; }
 int getMinute() { return s_cache.minute; }
-int getSecond() { return s_cache.second; }
 int getDay() { return s_cache.day; }
 int getMonth() { return s_cache.month; }
 int getYear() { return s_cache.year; }

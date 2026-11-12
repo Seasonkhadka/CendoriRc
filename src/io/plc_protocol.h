@@ -19,14 +19,10 @@
  * explicitly documented as "SHR-L1(SHR-L2) 사용시 적용" only - a different
  * room-controller variant, not this board).
  *
- * MAIN never asks us to decide the ventilation mode via this channel -
- * mode/fan-speed/bypass/auto/lock arrive FROM MAIN (via E5/D7/E7) as its
- * own live state. But 2.8's Data2 (Mode & Time set: 0 stop/1 run/...) is
- * RC's own field to assert, not just an echo - so the UI can set a
- * *desired* state (see requestMode() etc. below) that our B5 reply
- * reports instead of blindly mirroring the last E5. We never transmit
- * out of band though - MAIN is the bus master, so a desired-state change
- * only goes out the next time MAIN actually polls us with D5/E5.
+ * Mode/fan-speed/bypass/auto/lock arrive FROM MAIN (via E5/D7/E7) as its
+ * own live state. Our B5 reply content is built by RcController (UI
+ * changes included). We never transmit out of band - MAIN is the bus
+ * master, so a change only goes out the next time MAIN polls us.
  * 0xC5 (VSP change from a local key press) is the other RC-originated
  * frame but isn't wired to any UI yet.
  */
@@ -119,32 +115,5 @@ const Snapshot &snapshot();
 // Milliseconds since the last frame that passed header + checksum checks
 // (time since boot if none yet). Used for the "no connection" indicator.
 uint32_t plcMsSinceLastFrame();
-
-// UI-driven desired state - see header comment. Each call seeds from the
-// current snapshot the first time it's used (so we don't assert zeros
-// before ever hearing from MAIN), then updates just that one field. Takes
-// effect in our B5 reply on MAIN's next D5/E5 poll; there is no
-// synchronous "sent/failed" result the way the old RS-485 calls had,
-// since we never transmit until MAIN asks.
-void requestMode(uint8_t mode); // 0 stop, 1 run - 2/3 (reserve) not exposed in UI yet
-void requestBypass(bool on);
-void requestAutoMode(bool on);
-void requestLocked(bool on);
-void requestFanSpeed(uint8_t speed); // 0-3
-void requestCleanMode(bool on);
-
-// What we're CURRENTLY asserting (or will, once a request*() above has
-// been called at least once) - for the UI to show its own pending state
-// rather than just MAIN's last-reported one.
-struct Desired {
-  bool valid = false; // false until the first request*() or E5 seeds it
-  uint8_t mode = 0;
-  bool bypass = false;
-  bool autoMode = false;
-  bool locked = false;
-  uint8_t fanSpeed = 0;
-  bool cleanMode = false;
-};
-const Desired &desired();
 
 } // namespace plc_protocol

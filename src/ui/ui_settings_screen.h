@@ -44,17 +44,11 @@ void select_menu(int idx);
 void select_next();
 void select_prev();
 
-bool is_in_engineer();
-
 void enter_engineer();
 void exit_engineer();
 
 void engineer_select_next();
 void engineer_select_prev();
-
-// True while the user is editing the right-hand panel (OK has been pressed
-// on a sidebar item, and they have not saved or cancelled yet).
-bool is_in_panel();
 
 // Samsung AC events (AcController): the sidebar gains / loses 냉난방 설정
 // with the link, and the AC pages redraw. UI task only.

@@ -72,13 +72,6 @@ float score(Pollutant p, float value) {
 	return mapBands(value, kTable[p], kILo, kIHi, 500);
 }
 
-Level levelOf(float aqi) {
-	if( aqi <= 50.0f ) return GOOD;
-	if( aqi <= 100.0f ) return NORMAL;
-	if( aqi <= 200.0f ) return BAD;
-	return VERY_BAD;
-}
-
 Result evaluate(const RC::SensorCache& s) {
 	Result r;
 	float best = 0;

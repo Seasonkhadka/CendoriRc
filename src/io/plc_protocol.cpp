@@ -29,45 +29,9 @@ namespace {
 constexpr uint32_t kReplyDelayMs = 140;
 
 Snapshot s_snap;
-Desired s_desired;
-bool s_userCommand = false;
 bool s_pollPending = false;
 uint8_t s_pollHeader = 0;
 int64_t s_lastFrameUs = 0;
-
-void markUserCommand() { s_userCommand = true; }
-
-void copySnapIntoDesired() {
-  s_desired.mode = s_snap.mode <= 1 ? s_snap.mode : 0;
-  s_desired.bypass = s_snap.bypass;
-  s_desired.autoMode = s_snap.autoMode;
-  s_desired.locked = s_snap.locked;
-  s_desired.fanSpeed = s_snap.fanSpeed;
-  s_desired.cleanMode = s_snap.cleanMode;
-  s_desired.valid = true;
-}
-
-// Seeds s_desired from whatever MAIN has told us so far, the first time
-// it's needed (either the UI touches a field, or a real E5 arrives) -
-// never asserts zeros MAIN never actually reported. Only a one-shot: a
-// request*() call after this has no reason to re-seed from a stale
-// snapshot, and a later real E5 is handled separately (see
-// syncDesiredFromMainIfNoOverride) so it doesn't get silently ignored.
-void ensureDesiredSeeded() {
-  if (s_desired.valid) return;
-  copySnapIntoDesired();
-}
-
-// Unlike ensureDesiredSeeded(), this runs on every real E5 - while the UI
-// hasn't asserted anything of its own yet (s_userCommand still false),
-// MAIN's own live state should keep flowing into what our B5 reports,
-// not freeze at whatever happened to be true the first time we replied.
-// Once the user issues any request*(), s_userCommand latches true and
-// MAIN's own E5 stops overwriting it - UI intent wins from then on.
-void syncDesiredFromMainIfNoOverride() {
-  if (s_userCommand) return;
-  copySnapIntoDesired();
-}
 
 bool isKnownHeader(uint8_t h) {
   return h == PLC::D5 || h == PLC::E5 || h == PLC::D6 || h == PLC::D7 || h == PLC::E7 ||
@@ -147,7 +111,6 @@ void handleE5(const PLC::d5e5b5 &f) {
       s_snap.timeValue = d3;
     }
   }
-  syncDesiredFromMainIfNoOverride();
 }
 
 // 0xD6: heater running bit + filter wear
@@ -399,44 +362,5 @@ void poll() {
 }
 
 const Snapshot &snapshot() { return s_snap; }
-
-void requestMode(uint8_t mode) {
-  printf("[PLC] requestMode %u\n", (unsigned)mode);
-  ensureDesiredSeeded();
-  s_desired.mode = mode;
-  markUserCommand();
-}
-
-void requestBypass(bool on) {
-  ensureDesiredSeeded();
-  s_desired.bypass = on;
-  markUserCommand();
-}
-
-void requestAutoMode(bool on) {
-  ensureDesiredSeeded();
-  s_desired.autoMode = on;
-  markUserCommand();
-}
-
-void requestLocked(bool on) {
-  ensureDesiredSeeded();
-  s_desired.locked = on;
-  markUserCommand();
-}
-
-void requestFanSpeed(uint8_t speed) {
-  ensureDesiredSeeded();
-  s_desired.fanSpeed = (uint8_t)(speed & 0x03);
-  markUserCommand();
-}
-
-void requestCleanMode(bool on) {
-  ensureDesiredSeeded();
-  s_desired.cleanMode = on;
-  markUserCommand();
-}
-
-const Desired &desired() { return s_desired; }
 
 } // namespace plc_protocol

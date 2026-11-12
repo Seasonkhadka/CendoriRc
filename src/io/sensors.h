@@ -44,7 +44,7 @@ bool hasCo2();
 int getCo2Ppm();
 
 bool hasVocRaw();
-uint16_t getVocRaw(); // raw SGP40 signal ticks - NOT a calibrated index
+ // raw SGP40 signal ticks - NOT a calibrated index
 int getVocIndex();    // Sensirion VOC Index, 1-500 (100 = normal baseline) - valid whenever hasVocRaw() is
 int getTvocUg();      // TVOC ug/m3 converted from the VOC Index (protocol B6 / D9 unit)
 int getTvocPpb();     // TVOC ppb from the same VOC Index (UI unit)
@@ -55,7 +55,6 @@ bool hasRtc();
 bool setRtcTime(int year, int month, int day, int hour, int minute, int second);
 int getHour24();
 int getMinute();
-int getSecond();
 int getDay();
 int getMonth();
 int getYear();

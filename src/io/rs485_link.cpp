@@ -103,8 +103,6 @@ void linkTask(void *) {
 
 void init() { start(); }
 
-bool running() { return s_running; }
-
 unsigned long pcIdleMs() { return s_lastPcMs < 0 ? 0xFFFFFFFFul : (unsigned long)(nowMs() - s_lastPcMs); }
 
 void stop() {

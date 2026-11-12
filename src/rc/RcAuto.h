@@ -12,7 +12,6 @@ namespace RC {
 		AIR_GOOD = 0, AIR_NORMAL = 1, AIR_BAD = 2, AIR_VERY_BAD = 3	// 좋음 / 보통 / 나쁨 / 매우나쁨
 	};
 
-	AirLevel levelVocPpb(int ppb);	// Table 1: ~220 / ~660 / ~2200 / 2201~
 	AirLevel levelCo2(int ppm);		// Table 2: ~700 / ~1000 / ~1500 / 1501~
 	AirLevel levelPm25(int ug);		// Table 3: ~15 / ~35 / ~75 / 76~
 	AirLevel levelPm10(int ug);		// Table 3: ~30 / ~80 / ~120 / 121~

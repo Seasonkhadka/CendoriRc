@@ -41,7 +41,6 @@ namespace AQI {
 	/**
 	 * @brief AQI -> 등급 (50 좋음, 51 보통, 100 보통, 101 나쁨)
 	 */
-	Level levelOf(float aqi);
 
 	/**
 	 * @brief 룸콘 센서값으로 지수 계산 (TVOC / CO 는 RcConfig 설정에 따라 제외)
