@@ -1,6 +1,7 @@
 #include "ui_main_screen_v2.h"
 #include "ui_dashboard_chrome.h"
 #include "ui_theme.h"
+#include "ui_widgets.h"
 #include "ui_icons.h"
 #include "fonts/ui_fonts.h"
 #include "ui_lang.h"
@@ -29,35 +30,11 @@ lv_obj_t *s_fan_level_labels[3] = {};  // 0 약, 1 중, 2 강
 lv_obj_t *s_vsp_supply_label = nullptr;
 lv_obj_t *s_vsp_exhaust_label = nullptr;
 
-// ---- small style helpers (same convention as ui_main_screen.cpp / ---
-// ui_settings_screen.cpp - kept local rather than shared, since each
-// screen's component set differs enough that a shared header wouldn't
-// save much and would couple unrelated files together).
+// ---- style helpers (plain / row / label shared: ui_widgets.h) ----
 
-lv_obj_t *make_plain(lv_obj_t *parent) {
-  lv_obj_t *o = lv_obj_create(parent);
-  lv_obj_remove_style_all(o);
-  lv_obj_clear_flag(o, LV_OBJ_FLAG_SCROLLABLE);
-  lv_obj_set_style_bg_opa(o, LV_OPA_TRANSP, 0);
-  return o;
-}
-
-lv_obj_t *make_row(lv_obj_t *parent, lv_coord_t w, lv_coord_t h, lv_coord_t col_gap) {
-  lv_obj_t *row = make_plain(parent);
-  lv_obj_set_size(row, w, h);
-  lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
-  lv_obj_set_flex_align(row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-  lv_obj_set_style_pad_column(row, col_gap, 0);
-  return row;
-}
-
-lv_obj_t *make_label(lv_obj_t *parent, const char *text, const lv_font_t *font, uint32_t color) {
-  lv_obj_t *l = lv_label_create(parent);
-  lv_label_set_text(l, text);
-  lv_obj_set_style_text_font(l, font, 0);
-  lv_obj_set_style_text_color(l, c(color), 0);
-  return l;
-}
+using ui_widgets::make_plain;
+using ui_widgets::make_row;
+using ui_widgets::make_label;
 
 lv_obj_t *make_card(lv_obj_t *parent, uint32_t bg) {
   lv_obj_t *card = make_plain(parent);

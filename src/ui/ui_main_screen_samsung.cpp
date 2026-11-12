@@ -16,6 +16,7 @@
 #include "ui_icons.h"
 #include "ui_lang.h"
 #include "ui_theme.h"
+#include "ui_widgets.h"
 
 using namespace ui_theme;
 using ui_lang::tr;
@@ -119,21 +120,8 @@ lv_obj_t *s_vFilter = nullptr, *s_vResv = nullptr, *s_vResvText = nullptr, *s_vH
 
 // ---- helpers ------------------------------------------------------------------
 
-lv_obj_t *make_plain(lv_obj_t *parent) {
-  lv_obj_t *o = lv_obj_create(parent);
-  lv_obj_remove_style_all(o);
-  lv_obj_clear_flag(o, LV_OBJ_FLAG_SCROLLABLE);
-  lv_obj_set_style_bg_opa(o, LV_OPA_TRANSP, 0);
-  return o;
-}
-
-lv_obj_t *make_label(lv_obj_t *parent, const char *text, const lv_font_t *font, uint32_t color) {
-  lv_obj_t *l = lv_label_create(parent);
-  lv_label_set_text(l, text);
-  lv_obj_set_style_text_font(l, font, 0);
-  lv_obj_set_style_text_color(l, c(color), 0);
-  return l;
-}
+using ui_widgets::make_plain;
+using ui_widgets::make_label;
 
 lv_obj_t *make_card(lv_obj_t *parent, lv_coord_t w, lv_coord_t h) {
   lv_obj_t *card = make_plain(parent);

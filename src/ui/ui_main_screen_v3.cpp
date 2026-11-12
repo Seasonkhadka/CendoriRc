@@ -1,4 +1,5 @@
 #include "ui_main_screen_v3.h"
+#include "ui_widgets.h"
 #include "ui_icons.h"
 #include "fonts/ui_fonts.h"
 #include "ui_lang.h"
@@ -85,13 +86,7 @@ lv_obj_t *make_plain(lv_obj_t *parent) {
   return o;
 }
 
-lv_obj_t *make_label(lv_obj_t *parent, const char *text, const lv_font_t *font, uint32_t color) {
-  lv_obj_t *l = lv_label_create(parent);
-  lv_label_set_text(l, text);
-  lv_obj_set_style_text_font(l, font, 0);
-  lv_obj_set_style_text_color(l, c(color), 0);
-  return l;
-}
+using ui_widgets::make_label;
 
 // Recolourable ALPHA_8 icon.
 lv_obj_t *make_icon(lv_obj_t *parent, const lv_img_dsc_t *src, uint32_t color) {
