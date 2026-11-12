@@ -23,7 +23,7 @@
 
 #include "io/sensors.h"
 #include "net/WifiController.h"
-#include "nvs.h"
+#include "port/nvs_util.h"
 #include "rs485/Rs485Config.h"
 #include "ui_lang.h"
 
@@ -197,20 +197,13 @@ int pin_from_digits(const int d[4]) {
 }
 
 void load_pin() {
-  nvs_handle_t h;
-  if (nvs_open("ui", NVS_READONLY, &h) != ESP_OK) return;
   uint16_t v = 0;
-  if (nvs_get_u16(h, "eng_pin", &v) == ESP_OK) s_savedPin = clamp_pin((int)v);
-  nvs_close(h);
+  if (nvs_util::loadU16("ui", "eng_pin", &v)) s_savedPin = clamp_pin((int)v);
 }
 
 void save_pin(int pin) {
   s_savedPin = clamp_pin(pin);
-  nvs_handle_t h;
-  if (nvs_open("ui", NVS_READWRITE, &h) != ESP_OK) return;
-  nvs_set_u16(h, "eng_pin", (uint16_t)s_savedPin);
-  nvs_commit(h);
-  nvs_close(h);
+  nvs_util::saveU16("ui", "eng_pin", (uint16_t)s_savedPin);
 }
 
 void pin_reset() {

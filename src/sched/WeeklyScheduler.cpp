@@ -6,7 +6,7 @@
 #include "aim/AcController.h"
 #include "esp_timer.h"
 #include "io/sensors.h"
-#include "nvs.h"
+#include "port/nvs_util.h"
 #include "rc/RcController.h"
 
 namespace weekly_scheduler {
@@ -31,14 +31,10 @@ uint32_t s_lastTry = 0;
 uint32_t nowMs() { return (uint32_t)(esp_timer_get_time() / 1000); }
 
 void save() {
-  nvs_handle_t h;
-  if (nvs_open("sched", NVS_READWRITE, &h) != ESP_OK) return;
   Blob b;
   b.ver = kVer;
   memcpy(b.e, s_e, sizeof(s_e));
-  nvs_set_blob(h, "week", &b, sizeof(b));
-  nvs_commit(h);
-  nvs_close(h);
+  nvs_util::saveBlob("sched", "week", &b, sizeof(b));
 }
 
 void acPower(bool on, int idx) {
@@ -70,11 +66,8 @@ void run(int idx) {
 }  // namespace
 
 void init() {
-  nvs_handle_t h;
-  if (nvs_open("sched", NVS_READONLY, &h) != ESP_OK) return;
   Blob b;
-  size_t len = sizeof(b);
-  if (nvs_get_blob(h, "week", &b, &len) == ESP_OK && len == sizeof(b) && b.ver == kVer) {
+  if (nvs_util::loadBlob("sched", "week", &b, sizeof(b)) && b.ver == kVer) {
     for (int i = 0; i < sched::kEntries; i++) {
       sched::Entry e = b.e[i];
       if (e.hour > 23 || e.minute > 59 || e.target > sched::TARGET_BOTH || !(e.days & sched::DAYS_ALL))
@@ -83,7 +76,6 @@ void init() {
       s_e[i] = e;
     }
   }
-  nvs_close(h);
   int n = 0;
   for (auto &e : s_e) n += e.enabled;
   printf("[SCHED] weekly schedule: %d of %d entries on\n", n, sched::kEntries);

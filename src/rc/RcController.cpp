@@ -6,6 +6,7 @@
 #include "io/plc_protocol.h"
 #include "nvs.h"
 #include "nvs_flash.h"
+#include "port/nvs_util.h"
 #include "PlcService.h"
 #include "port/esp_time.h"
 #include "RcAuto.h"
@@ -738,19 +739,12 @@ void RcController::countFilterTime() {
 }
 
 void RcController::saveFilterMinutes(uint32_t minutes) {
-	nvs_handle_t h;
-	if( nvs_open(NVS_NAMESPACE, NVS_READWRITE, &h) != ESP_OK ) return;
-	nvs_set_u32(h, "filt_min", minutes);
-	nvs_commit(h);
-	nvs_close(h);
+	nvs_util::saveU32(NVS_NAMESPACE, "filt_min", minutes);
 }
 
 uint32_t RcController::loadFilterMinutes() {
-	nvs_handle_t h;
 	uint32_t minutes = 0;
-	if( nvs_open(NVS_NAMESPACE, NVS_READONLY, &h) != ESP_OK ) return 0;
-	nvs_get_u32(h, "filt_min", &minutes);
-	nvs_close(h);
+	nvs_util::loadU32(NVS_NAMESPACE, "filt_min", &minutes);
 	return minutes;
 }
 

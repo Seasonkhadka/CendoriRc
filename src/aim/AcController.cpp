@@ -8,7 +8,7 @@
 #include "freertos/task.h"
 #include "io/aim_uart.h"
 #include "io/rs485_link.h"
-#include "nvs.h"
+#include "port/nvs_util.h"
 
 using namespace aim;
 
@@ -413,47 +413,31 @@ void AcController::handleEvents(uint32_t ev, const AcState &s) {
 // ---- NVS ----
 
 void AcController::loadCfg() {
-  nvs_handle_t h;
-  if (nvs_open(kNvsNs, NVS_READONLY, &h) != ESP_OK) return;
   Cfg c;
-  size_t len = sizeof(c);
-  if (nvs_get_blob(h, kNvsCfg, &c, &len) == ESP_OK && len == sizeof(c) && c.ver == kCfgVer) {
+  if (nvs_util::loadBlob(kNvsNs, kNvsCfg, &c, sizeof(c)) && c.ver == kCfgVer) {
     if (c.addr < AIM_ADDR_MIN || c.addr > AIM_ADDR_MAX) c.addr = AIM_ADDR_DEFAULT;
     if (c.mode > (uint8_t)LinkMode::Auto) c.mode = (uint8_t)LinkMode::Auto;
     m_cfg = c;
   }
-  nvs_close(h);
 }
 
 void AcController::saveCfg() {
-  nvs_handle_t h;
-  if (nvs_open(kNvsNs, NVS_READWRITE, &h) != ESP_OK) return;
   m_cfg.ver = kCfgVer;
-  nvs_set_blob(h, kNvsCfg, &m_cfg, sizeof(m_cfg));
-  nvs_commit(h);
-  nvs_close(h);
+  nvs_util::saveBlob(kNvsNs, kNvsCfg, &m_cfg, sizeof(m_cfg));
 }
 
 void AcController::loadHistory() {
-  nvs_handle_t h;
-  if (nvs_open(kNvsNs, NVS_READONLY, &h) != ESP_OK) return;
   HistBlob b;
-  size_t len = sizeof(b);
-  if (nvs_get_blob(h, kNvsHist, &b, &len) == ESP_OK && len == sizeof(b) && b.count <= AIM_ERROR_HISTORY) {
+  if (nvs_util::loadBlob(kNvsNs, kNvsHist, &b, sizeof(b)) && b.count <= AIM_ERROR_HISTORY) {
     m_histCount = b.count;
     memcpy(m_hist, b.rec, sizeof(m_hist));
     if (m_histCount) m_lastError = m_hist[0].code;  // same error still there after a reboot: not a new entry
   }
-  nvs_close(h);
 }
 
 void AcController::saveHistory() {
-  nvs_handle_t h;
-  if (nvs_open(kNvsNs, NVS_READWRITE, &h) != ESP_OK) return;
   HistBlob b = {};
   b.count = (uint8_t)m_histCount;
   memcpy(b.rec, m_hist, sizeof(m_hist));
-  nvs_set_blob(h, kNvsHist, &b, sizeof(b));
-  nvs_commit(h);
-  nvs_close(h);
+  nvs_util::saveBlob(kNvsNs, kNvsHist, &b, sizeof(b));
 }
