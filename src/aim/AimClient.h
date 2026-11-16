@@ -16,9 +16,11 @@
  *   - Poll cycle every AIM_POLL_MS: 04 0-1 | 03 2-6 | 04 7 | 03 8 | 04 9 |
  *     04 11 | 03 16 (purify only). The cycle stops after the first job
  *     unless reg 0 == 0, so values are only taken while the AIM sees the AC.
- *   - A request is tried AIM_TRIES times; then the link is NoReply.
- *   - The first frame after start() is a throw-away reg 0 read (bench: the
- *     first frame after opening the port was lost once).
+ *   - A request is tried AIM_TRIES times. All failed: the link is NoReply
+ *     (Searching if the AIM never answered yet) and the next attempt comes
+ *     AIM_RETRY_MS later, forever.
+ *   - The first frame after start() and before every retry is a throw-away
+ *     reg 0 read (bench: the first frame after opening the port was lost).
  *   - Nothing is written until a full poll with reg 0 == 0 (never defaults).
  */
 #pragma once
@@ -117,6 +119,8 @@ private:
   Stats m_stats;
 
   bool m_warmup = false;
+  bool m_hold = false;          // AIM silent: nothing sent before m_holdUntil
+  uint32_t m_holdUntil = 0;
   bool m_idle = true;           // no reply received yet -> no gap to wait
   uint32_t m_lastEnd = 0;       // end of the last transaction
   bool m_cycleDue = true;

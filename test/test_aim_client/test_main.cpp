@@ -2,6 +2,7 @@
 
 #include "../sim/AimSimulator.h"
 #include "aim/AimClient.h"
+#include "aim/AimLink.h"
 
 using namespace aim;
 
@@ -273,7 +274,7 @@ void test_no_reply_then_recover() {
   TEST_ASSERT_FALSE(st().controllable());
   TEST_ASSERT_TRUE(g_events & EV_LINK);
   g_sim->dropNext = 0;
-  runFor(8000);
+  runFor(AIM_RETRY_MS + 3000);  // next attempt AIM_RETRY_MS after the last miss
   TEST_ASSERT_TRUE(st().controllable());
 }
 
@@ -307,12 +308,14 @@ void test_aim_lost_ac_keeps_values() {
   TEST_ASSERT_EQUAL((int)Link::Ok, (int)st().link);
 }
 
-void test_wrong_address_is_no_reply() {
+// Never answered: still "searching" (not "no reply"), and it keeps trying.
+void test_wrong_address_keeps_searching() {
   g_cli->setAddress(3);
   g_cli->start(g_clock);
-  runFor(8000);
-  TEST_ASSERT_EQUAL((int)Link::NoReply, (int)st().link);
+  runFor(40000);
+  TEST_ASSERT_EQUAL((int)Link::Searching, (int)st().link);
   TEST_ASSERT_FALSE(st().everValid);
+  TEST_ASSERT_TRUE(g_sim->frames.size() >= 3 * (1 + AIM_TRIES));  // 3 rounds: throw-away + tries
 }
 
 void test_stop_goes_off() {
@@ -340,6 +343,264 @@ void test_comm_test_lists_all_registers() {
   TEST_ASSERT_EQUAL((int)modbus::Status::Exception, (int)rows[13].status);
 }
 
+// ---- Link modes, boot delay, scan, retry (AimLink + client + simulator) ----
+// bootRun() is AcController's task loop without the RTOS: service the link,
+// do its step, then one bus transaction if the port is open.
+// g_clock = ms since boot.
+
+// The PC protocol (rs485_link with its B6 auto-send). Any PC frame on the
+// line can only happen while running is true.
+class FakePc : public PcPort {
+public:
+  bool running = false;
+  int stops = 0, starts = 0;
+  void stop() override {
+    running = false;
+    stops++;
+  }
+  void start() override {
+    running = true;
+    starts++;
+  }
+};
+
+static AimLink *g_link;
+static FakePc *g_pc;
+
+static void bootStart(LinkMode m) {
+  g_sim->close();
+  g_sim->opens = 0;
+  g_clock = 0;
+  g_pc = new FakePc();
+  g_pc->running = m == LinkMode::Off;  // main.cpp starts the PC protocol only in OFF
+  g_sim->pcRunning = &g_pc->running;
+  g_link = new AimLink(*g_sim, *g_cli, g_pc, m);
+}
+
+static void bootRun(uint32_t untilMs) {
+  while ((int32_t)(g_clock - untilMs) < 0) {
+    const AimLink::Step step = g_link->service(g_clock);
+    if (step == AimLink::Step::Claim) g_link->claim();
+    if (step == AimLink::Step::Release) g_link->release();
+    if (step == AimLink::Step::Scan) {
+      const int a = g_link->scan(g_cli->address());
+      g_link->scanDone(a, g_clock);
+    }
+    Request req;
+    if (g_link->portOpen() && g_cli->next(req, g_clock)) {
+      uint8_t rx[modbus::kMaxFrame];
+      const size_t n = g_sim->transact(req.tx, req.txLen, rx, req.rxWant, AIM_REPLY_TIMEOUT_MS);
+      g_cli->complete(req, rx, n, g_clock);
+    } else {
+      g_clock += 10;
+    }
+    g_events |= g_cli->takeEvents();
+  }
+}
+
+static void bootEnd() {
+  g_sim->pcRunning = nullptr;
+  delete g_link;
+  delete g_pc;
+}
+
+// Largest silence between two AIM frames sent after `from`.
+static uint32_t maxFrameGap(uint32_t from) {
+  uint32_t last = from, gap = 0;
+  for (auto &f : g_sim->frames) {
+    if (f.startMs < from) continue;
+    if (f.startMs - last > gap) gap = f.startMs - last;
+    last = f.startMs;
+  }
+  return gap;
+}
+
+// ON saved -> reboot: nothing on the bus during the boot delay, then the
+// port opens and polling starts by itself. The PC protocol never runs.
+void test_on_boot_waits_then_polls() {
+  bootStart(LinkMode::On);
+  bootRun(AIM_BOOT_DELAY_MS - 10);
+  TEST_ASSERT_EQUAL(0, g_sim->opens);
+  TEST_ASSERT_EQUAL(0, (int)g_sim->frames.size());
+  TEST_ASSERT_EQUAL((int)Link::Searching, (int)st().link);  // "에어컨 찾는 중..." from boot
+  bootRun(AIM_BOOT_DELAY_MS + 5000);
+  TEST_ASSERT_EQUAL(1, g_sim->opens);
+  TEST_ASSERT_TRUE(g_sim->frames[0].startMs >= AIM_BOOT_DELAY_MS);
+  TEST_ASSERT_TRUE(st().controllable());
+  TEST_ASSERT_EQUAL(0, g_pc->starts);
+  TEST_ASSERT_FALSE(g_pc->running);
+  TEST_ASSERT_EQUAL(0, g_sim->collisions);
+  bootEnd();
+}
+
+// Whatever address is saved, the scan finds the AIM (ON and AUTO).
+void test_on_wrong_saved_address_found_by_scan() {
+  g_sim->addr = 7;
+  g_cli->setAddress(1);
+  bootStart(LinkMode::On);
+  bootRun(AIM_BOOT_DELAY_MS + 15000);
+  TEST_ASSERT_EQUAL(7, g_cli->address());
+  TEST_ASSERT_TRUE(st().controllable());
+  bootEnd();
+}
+
+// The AIM answers only 8 s after the RC started talking and loses the first
+// frame it hears: the RC keeps searching and connects on its own.
+void test_on_late_aim_first_frame_lost() {
+  const uint32_t alive = AIM_BOOT_DELAY_MS + 8000;
+  g_sim->aliveAtMs = alive;
+  g_sim->dropFirstAfterOpen = true;
+  bootStart(LinkMode::On);
+  bootRun(alive - 10);
+  TEST_ASSERT_EQUAL((int)Link::Searching, (int)st().link);
+  TEST_ASSERT_TRUE(g_link->portOpen());
+  bootRun(alive + AIM_RETRY_MS + 5000);
+  TEST_ASSERT_TRUE(st().controllable());
+  bool sawLost = false;  // the first frame the AIM heard was lost (and absorbed)
+  for (auto &f : g_sim->frames)
+    if (f.startMs >= alive) {
+      sawLost = !f.replied;
+      break;
+    }
+  TEST_ASSERT_TRUE(sawLost);
+  bootEnd();
+}
+
+// ON, AIM gone for 5 minutes: never gives up (an attempt at least every
+// AIM_RETRY_MS, port kept), then it comes back and the link recovers.
+void test_on_aim_missing_5_min_then_back() {
+  bootStart(LinkMode::On);
+  bootRun(AIM_BOOT_DELAY_MS + 5000);
+  TEST_ASSERT_TRUE(st().controllable());
+  g_sim->silent = true;
+  const uint32_t goneAt = g_clock;
+  bootRun(goneAt + 300000);
+  TEST_ASSERT_EQUAL((int)Link::NoReply, (int)st().link);
+  TEST_ASSERT_TRUE(st().everValid);  // last values kept (grey)
+  TEST_ASSERT_TRUE(g_link->portOpen());
+  TEST_ASSERT_EQUAL(1, g_sim->opens);
+  TEST_ASSERT_TRUE(maxFrameGap(goneAt) <= AIM_RETRY_MS + 1000);
+  g_sim->silent = false;
+  g_events = 0;
+  bootRun(g_clock + AIM_RETRY_MS + 5000);
+  TEST_ASSERT_TRUE(st().controllable());
+  TEST_ASSERT_TRUE(g_events & EV_LINK);  // the screen is told
+  bootEnd();
+}
+
+// Frames per scan: one throw-away + addresses 1..15.
+static const int kScanFrames = 1 + (AIM_ADDR_MAX - AIM_ADDR_MIN + 1);
+
+// AUTO (default): never the PC protocol. 10 s after boot 1..15 are scanned
+// and the AIM found at address 5 (address 1 saved) is used.
+void test_auto_boot_scans_and_finds() {
+  g_sim->addr = 5;
+  bootStart(LinkMode::Auto);
+  bootRun(AIM_BOOT_DELAY_MS - 10);
+  TEST_ASSERT_EQUAL(0, (int)g_sim->frames.size());
+  TEST_ASSERT_FALSE(g_link->active());
+  bootRun(AIM_BOOT_DELAY_MS + 15000);
+  TEST_ASSERT_TRUE(g_link->active());
+  TEST_ASSERT_EQUAL(5, g_cli->address());
+  TEST_ASSERT_TRUE(st().controllable());
+  TEST_ASSERT_EQUAL(0, g_pc->starts);  // no PC / B6 frame ever possible
+  TEST_ASSERT_FALSE(g_pc->running);
+  TEST_ASSERT_EQUAL(0, g_sim->collisions);
+  bootEnd();
+}
+
+// AUTO, no AIM: one scan every 30 s and nothing on the line in between;
+// the PC protocol never runs. The AIM appears after 3 minutes: found.
+void test_auto_scans_every_30_s_until_found() {
+  g_sim->silent = true;
+  bootStart(LinkMode::Auto);
+  bootRun(AIM_BOOT_DELAY_MS + 180000);
+  TEST_ASSERT_FALSE(g_link->active());
+  TEST_ASSERT_EQUAL(0, g_pc->starts);
+  TEST_ASSERT_TRUE(g_link->portOpen());
+  TEST_ASSERT_EQUAL(1, g_sim->opens);
+  // only scan frames: whole scans, one per 30 s
+  const int frames = (int)g_sim->frames.size();
+  TEST_ASSERT_EQUAL(0, frames % kScanFrames);
+  TEST_ASSERT_INT_WITHIN(1, 180000 / AIM_DETECT_PERIOD_MS + 1, frames / kScanFrames);
+  for (int i = 0; i + kScanFrames < frames; i += kScanFrames)
+    TEST_ASSERT_UINT32_WITHIN(500, AIM_DETECT_PERIOD_MS,
+                              g_sim->frames[i + kScanFrames].startMs - g_sim->frames[i].startMs + AIM_GAP_MS);
+  g_sim->silent = false;
+  bootRun(g_clock + AIM_DETECT_PERIOD_MS + 15000);
+  TEST_ASSERT_TRUE(g_link->active());
+  TEST_ASSERT_TRUE(st().controllable());
+  TEST_ASSERT_EQUAL(0, g_sim->collisions);
+  bootEnd();
+}
+
+// AUTO, AIM found and then gone for 5 minutes: 통신 끊김 (no reply, values
+// kept), retried at least every 15 s, the port stays the AIM's (never back
+// to the PC protocol), and the link recovers on its own.
+void test_auto_found_then_lost_5_min_keeps_port() {
+  bootStart(LinkMode::Auto);
+  bootRun(AIM_BOOT_DELAY_MS + 15000);
+  TEST_ASSERT_TRUE(g_link->active());
+  g_sim->silent = true;
+  const uint32_t goneAt = g_clock;
+  bootRun(goneAt + 300000);
+  TEST_ASSERT_EQUAL((int)Link::NoReply, (int)st().link);
+  TEST_ASSERT_TRUE(st().everValid);
+  TEST_ASSERT_TRUE(g_link->active());
+  TEST_ASSERT_TRUE(g_link->portOpen());
+  TEST_ASSERT_EQUAL(1, g_sim->opens);
+  TEST_ASSERT_EQUAL(0, g_pc->starts);
+  TEST_ASSERT_TRUE(maxFrameGap(goneAt) <= AIM_RETRY_MS + 1000);
+  g_sim->silent = false;
+  g_events = 0;
+  bootRun(g_clock + AIM_RETRY_MS + 5000);
+  TEST_ASSERT_TRUE(st().controllable());
+  TEST_ASSERT_TRUE(g_events & EV_LINK);
+  TEST_ASSERT_EQUAL(0, g_sim->collisions);
+  bootEnd();
+}
+
+// OFF -> AUTO at runtime: the PC protocol stops for good, the scan starts.
+void test_off_to_auto_stops_pc() {
+  bootStart(LinkMode::Off);
+  bootRun(AIM_BOOT_DELAY_MS + 5000);
+  TEST_ASSERT_TRUE(g_pc->running);
+  g_link->setMode(LinkMode::Auto);
+  bootRun(g_clock + 15000);
+  TEST_ASSERT_FALSE(g_pc->running);
+  TEST_ASSERT_EQUAL(1, g_pc->stops);
+  TEST_ASSERT_TRUE(g_link->active());
+  TEST_ASSERT_EQUAL(0, g_sim->collisions);
+  bootEnd();
+}
+
+// OFF: the AIM port is never opened and no AIM frame is ever sent.
+void test_off_no_aim_traffic() {
+  bootStart(LinkMode::Off);
+  bootRun(120000);
+  TEST_ASSERT_EQUAL(0, g_sim->opens);
+  TEST_ASSERT_EQUAL(0, (int)g_sim->frames.size());
+  TEST_ASSERT_EQUAL((int)Link::Off, (int)st().link);
+  TEST_ASSERT_TRUE(g_pc->running);
+  TEST_ASSERT_EQUAL(0, g_pc->stops);
+  bootEnd();
+}
+
+// ON -> OFF at runtime: port closed, client stopped, PC protocol back.
+void test_on_to_off_closes_port() {
+  bootStart(LinkMode::On);
+  bootRun(AIM_BOOT_DELAY_MS + 5000);
+  TEST_ASSERT_TRUE(g_sim->isOpen);
+  g_link->setMode(LinkMode::Off);
+  const size_t n = g_sim->frames.size();
+  bootRun(g_clock + 30000);
+  TEST_ASSERT_FALSE(g_sim->isOpen);
+  TEST_ASSERT_EQUAL((int)Link::Off, (int)st().link);
+  TEST_ASSERT_TRUE(g_pc->running);
+  TEST_ASSERT_EQUAL(n, g_sim->frames.size());
+  bootEnd();
+}
+
 int main(int, char **) {
   UNITY_BEGIN();
   RUN_TEST(test_startup_reads_first_never_writes);
@@ -364,8 +625,18 @@ int main(int, char **) {
   RUN_TEST(test_two_misses_are_retried);
   RUN_TEST(test_bad_crc_reply_retried);
   RUN_TEST(test_aim_lost_ac_keeps_values);
-  RUN_TEST(test_wrong_address_is_no_reply);
+  RUN_TEST(test_wrong_address_keeps_searching);
   RUN_TEST(test_stop_goes_off);
   RUN_TEST(test_comm_test_lists_all_registers);
+  RUN_TEST(test_on_boot_waits_then_polls);
+  RUN_TEST(test_on_wrong_saved_address_found_by_scan);
+  RUN_TEST(test_on_late_aim_first_frame_lost);
+  RUN_TEST(test_on_aim_missing_5_min_then_back);
+  RUN_TEST(test_auto_boot_scans_and_finds);
+  RUN_TEST(test_auto_scans_every_30_s_until_found);
+  RUN_TEST(test_auto_found_then_lost_5_min_keeps_port);
+  RUN_TEST(test_off_to_auto_stops_pc);
+  RUN_TEST(test_off_no_aim_traffic);
+  RUN_TEST(test_on_to_off_closes_port);
   return UNITY_END();
 }

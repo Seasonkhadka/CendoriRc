@@ -335,8 +335,8 @@ void render_top() {
   const AcState &a = s_ac;
   char ac[40], buf[96];
   if (!a.everValid) {
-    snprintf(ac, sizeof(ac), "%s", a.link == Link::Searching && !ac_lost() ? tr("에어컨 찾는 중", "AC searching")
-                                                                           : tr("에어컨 --", "AC --"));
+    // Never answered yet: the RC keeps trying (AIM_RETRY_MS), so it says so.
+    snprintf(ac, sizeof(ac), "%s", a.link == Link::Searching ? tr("에어컨 찾는 중", "AC searching") : tr("에어컨 --", "AC --"));
   } else if (!a.controllable()) {
     snprintf(ac, sizeof(ac), "%s", tr("에어컨 --", "AC --"));
   } else if (!a.power()) {

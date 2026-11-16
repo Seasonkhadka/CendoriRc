@@ -17,11 +17,38 @@ namespace {
 const char *kNvsNs = "aim";
 const char *kNvsCfg = "cfg";
 const char *kNvsHist = "errh";
-constexpr uint8_t kCfgVer = 2;  // 2: enabled -> mode (OFF / ON / AUTO)
+constexpr uint8_t kCfgVer = 2;  // mode OFF / ON / AUTO
 
 aim_uart::UartTransport s_port({AIM_UART_NUM, AIM_PIN_TX, AIM_PIN_RX, AIM_PIN_DE, AIM_BAUD});
 
+// The PC protocol on the shared port (runs only in OFF), for AimLink.
+class RsPcPort : public PcPort {
+public:
+  void stop() override { rs485_link::stop(); }
+  void start() override { rs485_link::start(); }
+};
+RsPcPort s_pc;
+
 uint32_t nowMs() { return (uint32_t)(esp_timer_get_time() / 1000); }
+
+// Every frame on the bus (AIM_LOG_FRAMES): kind, TX, RX, result.
+void logFrame(const char *kind, const uint8_t *tx, size_t txLen, const uint8_t *rx, size_t n, uint8_t tries) {
+  if (!AIM_LOG_FRAMES) return;
+  char a[64], b[64];
+  modbus::toHex(tx, txLen, a, sizeof(a));
+  modbus::toHex(rx, n, b, sizeof(b));
+  uint8_t exc = 0;
+  const modbus::Status st = modbus::parseReply(tx, txLen, rx, n, nullptr, &exc);
+  const char *res = st == modbus::Status::Ok          ? "ok"
+                    : st == modbus::Status::NoReply   ? "timeout"
+                    : st == modbus::Status::BadCrc    ? "crc"
+                    : st == modbus::Status::Exception ? "exception"
+                                                      : modbus::statusName(st);
+  printf("[AIM] %-6s TX %s | RX %s | %s", kind, a, n ? b : "-", res);
+  if (st == modbus::Status::Exception) printf(" %02X", exc);
+  if (tries) printf(" (try %u/%d)", tries + 1, AIM_TRIES);
+  printf("\n");
+}
 
 const char *modeName(Mode m) {
   static const char *n[] = {"auto", "cool", "dry", "fan", "heat"};
@@ -45,11 +72,16 @@ void AcController::init() {
   m_mutex = xSemaphoreCreateMutex();
   loadCfg();
   loadHistory();
-  m_portDirty = true;
-  m_active = linkMode() == LinkMode::On;  // main.cpp: ON -> rs485_link is not started
+  m_cli.setAddress(m_cfg.addr);
+  m_cli.setFeatures(m_cfg.swing, m_cfg.purify);
+  // main.cpp starts the PC protocol only when the link is OFF.
+  m_link = new aim::AimLink(s_port, m_cli, AIM_SHARES_PC_PORT ? &s_pc : nullptr, linkMode());
+  m_link->setLog(logFrame);
+  m_active = linkMode() == LinkMode::On;
   xTaskCreatePinnedToCore(taskEntry, "aim", 4096, this, 5, nullptr, 0);
-  printf("[AIM] Samsung link mode %s, addr %u, swing %u, purify %u\n", linkModeName(linkMode()), m_cfg.addr,
-         m_cfg.swing, m_cfg.purify);
+  printf("[AIM] Samsung link mode %s, addr %u, swing %u, purify %u%s\n", linkModeName(linkMode()), m_cfg.addr,
+         m_cfg.swing, m_cfg.purify,
+         linkMode() == LinkMode::Off ? "" : ", AIM scan starts 10 s after boot, then every 30 s until found");
 }
 
 // ---- Settings ----
@@ -59,12 +91,10 @@ const char *AcController::linkModeName(LinkMode m) {
 }
 
 void AcController::setLinkMode(LinkMode m) {
-  if (!m_mutex || (uint8_t)m > 2 || m_cfg.mode == (uint8_t)m) return;
+  if (!m_mutex || (uint8_t)m > (uint8_t)LinkMode::Auto || m_cfg.mode == (uint8_t)m) return;
   m_cfg.mode = (uint8_t)m;
   saveCfg();
-  m_autoFound = false;
-  m_nextDetectMs = 0;  // AUTO: probe right away
-  m_portDirty = true;
+  m_modeDirty = true;
   printf("[AIM] Samsung link mode -> %s\n", linkModeName(m));
 }
 
@@ -73,7 +103,7 @@ bool AcController::setAddress(uint8_t addr) {
   if (m_cfg.addr == addr) return true;
   m_cfg.addr = addr;
   saveCfg();
-  m_portDirty = true;
+  m_addrDirty = true;
   printf("[AIM] address -> %u\n", addr);
   return true;
 }
@@ -230,117 +260,59 @@ void AcController::clearErrorHistory() {
 
 void AcController::taskEntry(void *arg) { static_cast<AcController *>(arg)->taskLoop(); }
 
+// Settings changes, boot delay, scan, port hand-over (AimLink). The slow
+// parts (scan, stopping the PC protocol) run outside the lock.
 void AcController::applyPortState() {
-  m_portDirty = false;
-  const bool want = linkMode() == LinkMode::On || (linkMode() == LinkMode::Auto && m_autoFound);
-  m_noReplySinceMs = 0;
-  if (want) {
-    if (m_portOpen) {  // address / restart: keep the port, start over
-      lock();
-      m_cli.stop();
-      unlock();
-    } else {
-      if (AIM_SHARES_PC_PORT) rs485_link::stop();
-      m_portOpen = s_port.open();
-      if (!m_portOpen && AIM_SHARES_PC_PORT) rs485_link::start();
-    }
-    if (m_portOpen) {
-      lock();
-      m_cli.setAddress(m_cfg.addr);
-      m_cli.setFeatures(m_cfg.swing, m_cfg.purify);
-      m_cli.start(nowMs());
-      unlock();
-    }
-  } else {
+  if (m_modeDirty || m_addrDirty) {
     lock();
-    m_cli.stop();
-    unlock();
-    if (m_portOpen) {
-      s_port.close();
-      m_portOpen = false;
-      if (AIM_SHARES_PC_PORT) rs485_link::start();
+    if (m_modeDirty) m_link->setMode(linkMode());
+    if (m_addrDirty) {
+      m_cli.setAddress(m_cfg.addr);
+      m_link->restart();
     }
+    m_modeDirty = false;
+    m_addrDirty = false;
+    unlock();
   }
-  m_active = want && m_portOpen;
-}
-
-// AUTO, link not active: borrow the port, look for an AIM, give it back.
-void AcController::autoDetect() {
-  const uint32_t now = nowMs();
-  if ((int32_t)(now - m_nextDetectMs) < 0) return;
-  m_nextDetectMs = now + AIM_DETECT_PERIOD_S * 1000u;
-  if (AIM_SHARES_PC_PORT && rs485_link::pcIdleMs() < AIM_DETECT_PC_IDLE_S * 1000ul) return;  // PC is talking
-
-  if (AIM_SHARES_PC_PORT) rs485_link::stop();
-  int found = 0;
-  if (s_port.open()) {
-    found = probe();
-    if (!found) s_port.close();
+  lock();
+  const AimLink::Step step = m_link->service(nowMs());
+  const uint8_t first = m_cli.address();
+  unlock();
+  switch (step) {
+    case AimLink::Step::Claim: m_link->claim(); break;
+    case AimLink::Step::Release: m_link->release(); break;
+    case AimLink::Step::Scan: {
+      const int found = m_link->scan(first);
+      lock();
+      m_link->scanDone(found, nowMs());
+      unlock();
+      if (found) {
+        printf("[AIM] scan: AIM found at address %d -> Samsung link active\n", found);
+        if (m_cfg.addr != found) {
+          m_cfg.addr = (uint8_t)found;
+          saveCfg();
+        }
+      } else {
+        printf("[AIM] scan: no AIM on %d..%d, next scan in %d s\n", AIM_ADDR_MIN, AIM_ADDR_MAX,
+               AIM_DETECT_PERIOD_MS / 1000);
+      }
+      break;
+    }
+    case AimLink::Step::None: break;
   }
-  if (!found) {
-    if (AIM_SHARES_PC_PORT) rs485_link::start();
-    printf("[AIM] auto-detect: no AIM on 1..%d, next try in %d s\n", AIM_ADDR_MAX, AIM_DETECT_PERIOD_S);
-    return;
-  }
-  printf("[AIM] auto-detect: AIM found at address %d -> Samsung link active\n", found);
-  if (m_cfg.addr != found) {
-    m_cfg.addr = (uint8_t)found;
-    saveCfg();
-  }
-  m_portOpen = true;  // keep the port, applyPortState starts the client on it
-  m_autoFound = true;
-  applyPortState();
-}
-
-// One read of reg 0 per address, the saved address first. Any valid Modbus
-// reply (also an exception) from that address means an AIM is there.
-int AcController::probe() {
-  uint8_t tx[8], rx[modbus::kMaxFrame];
-  // The AIM may drop the first frame after the line was idle: warm-up.
-  size_t n = modbus::buildRead(m_cfg.addr, 0x04, 0, 1, tx);
-  s_port.transact(tx, n, rx, modbus::expectedReplyLen(tx, n), AIM_DETECT_TIMEOUT_MS);
-  for (int i = 0; i <= AIM_ADDR_MAX - AIM_ADDR_MIN + 1; i++) {
-    const int addr = i == 0 ? m_cfg.addr : AIM_ADDR_MIN + i - 1;
-    if (i > 0 && addr == m_cfg.addr) continue;
-    vTaskDelay(pdMS_TO_TICKS(AIM_GAP_MS));
-    n = modbus::buildRead((uint8_t)addr, 0x04, 0, 1, tx);
-    const size_t got = s_port.transact(tx, n, rx, modbus::expectedReplyLen(tx, n), AIM_DETECT_TIMEOUT_MS);
-    uint8_t exc = 0;
-    const modbus::Status st = modbus::parseReply(tx, n, rx, got, nullptr, &exc);
-    if (st == modbus::Status::Ok || st == modbus::Status::Exception) return addr;
-  }
-  return 0;
+  m_active = m_link->active();
 }
 
 void AcController::taskLoop() {
   for (;;) {
-    if (m_portDirty) applyPortState();
-    if (linkMode() == LinkMode::Auto) {
-      if (!m_autoFound) {
-        autoDetect();
-      } else {  // found earlier: gone for good? (AIM silent; AimLost / Searching = AIM still there)
-        lock();
-        const bool silent = m_cli.state().link == Link::NoReply;
-        unlock();
-        const uint32_t now = nowMs();
-        if (!silent) m_noReplySinceMs = 0;
-        else if (!m_noReplySinceMs) m_noReplySinceMs = now ? now : 1;
-        else if (now - m_noReplySinceMs >= AIM_DETECT_RELEASE_S * 1000u) {
-          printf("[AIM] auto: no reply for %d s -> port back to the PC protocol, detection resumes\n",
-                 AIM_DETECT_RELEASE_S);
-          m_autoFound = false;
-          m_nextDetectMs = now + AIM_DETECT_PERIOD_S * 1000u;
-          applyPortState();
-        }
-      }
-    }
+    applyPortState();
 
     Request req;
     bool have = false;
     uint32_t ev = 0;
     AcState s;
     lock();
-    if (m_portOpen) have = m_cli.next(req, nowMs());
+    if (m_link->portOpen()) have = m_cli.next(req, nowMs());
     if (!have) {
       ev = m_cli.takeEvents();
       m_uiEvents |= ev;
@@ -355,14 +327,8 @@ void AcController::taskLoop() {
 
     uint8_t rx[modbus::kMaxFrame];
     const size_t n = s_port.transact(req.tx, req.txLen, rx, req.rxWant, AIM_REPLY_TIMEOUT_MS);
-    if (AIM_LOG_FRAMES) {
-      char a[64], b[64];
-      modbus::toHex(req.tx, req.txLen, a, sizeof(a));
-      modbus::toHex(rx, n, b, sizeof(b));
-      uint8_t exc = 0;
-      const modbus::Status st = modbus::parseReply(req.tx, req.txLen, rx, n, nullptr, &exc);
-      printf("[AIM] %s -> %s (%s%s)\n", a, n ? b : "-", modbus::statusName(st), req.tries ? ", retry" : "");
-    }
+    static const char *kKind[] = {"-", "warmup", "poll", "write", "verify", "test"};
+    logFrame(kKind[req.kind], req.tx, req.txLen, rx, n, req.tries);
 
     lock();
     m_cli.complete(req, rx, n, nowMs());
@@ -375,8 +341,11 @@ void AcController::taskLoop() {
 }
 
 void AcController::handleEvents(uint32_t ev, const AcState &s) {
-  if (ev & EV_LINK)
-    printf("[AIM] link %s (addr %u)%s\n", linkName(s.link), m_cfg.addr, s.controllable() ? ", control OK" : "");
+  if (ev & EV_LINK) {
+    const bool waiting = s.link == Link::Searching || s.link == Link::NoReply;
+    printf("[AIM] link %s (addr %u)%s\n", linkName(s.link), m_cfg.addr,
+           s.controllable() ? ", control OK" : waiting ? ", retrying until the AIM answers" : "");
+  }
   if ((ev & EV_VALUES) && s.everValid)
     printf("[AIM] AC %s %s set %d.%d room %d.%d fan %u remote %u filter %u err %u type 0x%02X\n",
            s.power() ? "ON" : "OFF", modeName(s.mode()), s.setX10() / 10, s.setX10() % 10, s.roomX10() / 10,
@@ -414,10 +383,13 @@ void AcController::handleEvents(uint32_t ev, const AcState &s) {
 
 void AcController::loadCfg() {
   Cfg c;
-  if (nvs_util::loadBlob(kNvsNs, kNvsCfg, &c, sizeof(c)) && c.ver == kCfgVer) {
+  // Same layout in every version so far (3 = a short-lived OFF / ON only build).
+  if (nvs_util::loadBlob(kNvsNs, kNvsCfg, &c, sizeof(c)) && (c.ver == kCfgVer || c.ver == 3)) {
     if (c.addr < AIM_ADDR_MIN || c.addr > AIM_ADDR_MAX) c.addr = AIM_ADDR_DEFAULT;
     if (c.mode > (uint8_t)LinkMode::Auto) c.mode = (uint8_t)LinkMode::Auto;
+    const bool upgrade = c.ver != kCfgVer;
     m_cfg = c;
+    if (upgrade) saveCfg();
   }
 }
 

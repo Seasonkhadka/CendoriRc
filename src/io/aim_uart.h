@@ -20,6 +20,7 @@ public:
   bool open() override;
   void close() override;
   size_t transact(const uint8_t *tx, size_t txLen, uint8_t *rx, size_t rxWant, uint32_t timeoutMs) override;
+  void pause(uint32_t ms) override;
   bool isOpen() const { return m_open; }
 
 private:

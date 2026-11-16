@@ -19,6 +19,8 @@ public:
   // Returns the bytes received (0 = no reply within timeoutMs).
   virtual size_t transact(const uint8_t *tx, size_t txLen, uint8_t *rx, size_t rxWant,
                           uint32_t timeoutMs) = 0;
+  // Bus silence between frames (scan); the simulator advances its clock.
+  virtual void pause(uint32_t ms) { (void)ms; }
 };
 
 }  // namespace aim

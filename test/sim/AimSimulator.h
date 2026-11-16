@@ -4,7 +4,9 @@
  * another address, exception (fc | 0x80) for anything else, ~100 ms reply.
  * Time is a fake clock advanced by every transaction.
  *
- * Fault hooks: dropFirstAfterOpen, dropNext, searching (reg 0 = 1, values 0),
+ * Fault hooks: aliveAtMs (no reply before this time: AIM still booting),
+ * silent (AIM gone), dropFirstAfterOpen (the first frame the AIM hears after
+ * the port opened is lost), dropNext, searching (reg 0 = 1, values 0),
  * acLost (reg 0 = 1, values kept), unsupported[], ignoreWrite[] (echo but
  * the AC does not take the value), corruptNext (bad CRC in the reply).
  */
@@ -49,6 +51,11 @@ public:
   bool unsupported[aim::REG_COUNT];
   bool ignoreWrite[aim::REG_COUNT];
   uint32_t replyMs = 100;
+  uint32_t aliveAtMs = 0;
+  bool silent = false;
+  int opens = 0;
+  const bool *pcRunning = nullptr;  // set: an AIM frame while it is true = collision
+  int collisions = 0;
   bool dropFirstAfterOpen = false;
   int dropNext = 0;
   bool corruptNext = false;
@@ -60,12 +67,15 @@ public:
   bool open() override {
     isOpen = true;
     m_first = true;
+    opens++;
     return true;
   }
   void close() override { isOpen = false; }
+  void pause(uint32_t ms) override { *m_clock += ms; }
 
   size_t transact(const uint8_t *tx, size_t txLen, uint8_t *rx, size_t rxWant, uint32_t timeoutMs) override {
     (void)rxWant;
+    if (pcRunning && *pcRunning) collisions++;
     SimFrame f;
     f.startMs = *m_clock;
     f.tx.assign(tx, tx + txLen);
@@ -116,6 +126,7 @@ private:
   }
 
   size_t reply(const uint8_t *tx, size_t n, uint8_t *out) {
+    if (!isOpen || silent || *m_clock < aliveAtMs) return 0;
     if (m_first) {
       m_first = false;
       if (dropFirstAfterOpen) return 0;

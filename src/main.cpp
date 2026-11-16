@@ -588,11 +588,12 @@ static void appSetup() {
   plc_protocol::init();
 
   // RS-485 to the monitoring PC (we answer as MAIN). Uses UART1 / GPIO17,18,48.
-  // Samsung link ON: the AIM-A19N (8E1 Modbus main) owns that port instead,
-  // AcController's task opens it; OFF: exactly as before.
+  // Samsung link AUTO (default) / ON: the port is only the AIM-A19N's (8E1
+  // Modbus main) and the PC protocol is never started - AcController scans
+  // for the AIM from 10 s after boot. OFF: PC protocol only, no AIM traffic.
   AcController::instance().init();
   weekly_scheduler::init();
-  if (!(AIM_SHARES_PC_PORT && AcController::instance().enabled())) rs485_link::init();
+  if (!AIM_SHARES_PC_PORT || AcController::instance().linkMode() == AcController::LinkMode::Off) rs485_link::init();
 
   // After NVS (RcController::init). Connects to the saved network, if any.
   WifiController::instance().setDataCallback(wifiRefresh);

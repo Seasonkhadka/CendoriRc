@@ -23,7 +23,6 @@ constexpr uart_port_t kUart = (uart_port_t)RS485_UART_NUM;
 constexpr int kRxBuf = 256;
 const rs485_port::Pins kPins = {RS485_UART_NUM, RS485_PIN_TX, RS485_PIN_RX, RS485_PIN_DE};
 int64_t s_lastBusMs = 0;
-int64_t s_lastPcMs = -1;  // last frame with a good checksum
 TaskHandle_t s_task = nullptr;
 volatile bool s_stopReq = false;
 volatile bool s_running = false;
@@ -61,7 +60,6 @@ void handleFrame(const RS485::Frame &req) {
     ESP_LOGW(TAG, "bad checksum: %s", hex);
     return;
   }
-  s_lastPcMs = nowMs();
   RS485::Frame reply;
   if (!Rs485Controller::instance().handleRequest(req, reply)) return; // not our address
   vTaskDelay(pdMS_TO_TICKS(RS485_REPLY_DELAY_MS));
@@ -105,7 +103,6 @@ void linkTask(void *) {
 
 void init() { start(); }
 
-unsigned long pcIdleMs() { return s_lastPcMs < 0 ? 0xFFFFFFFFul : (unsigned long)(nowMs() - s_lastPcMs); }
 
 void stop() {
   if (!s_running) return;

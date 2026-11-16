@@ -8,10 +8,12 @@
 #pragma once
 
 // ---- Port (only this block knows which UART / pins the AIM is on) ----
-// Today the board has one RS-485 transceiver (U10 on UART1), shared with the
-// PC monitoring protocol: Samsung link ON takes the port over (8E1 master)
-// and stops rs485_link; OFF gives it back. A board with a second RS-485 port
-// sets AIM_SHARES_PC_PORT 0 and its own pins.
+// Today the board has one RS-485 transceiver (U10 on UART1). 기기 설정 >
+// 삼성 연동 (NVS), see AimLink.h:
+//   AUTO (default) / ON: the port is only for the AIM (8E1, Modbus master);
+//        the PC protocol never runs. AUTO scans 1..15 every 30 s until found.
+//   OFF: PC protocol only; no AIM traffic.
+// A board with a second RS-485 port sets AIM_SHARES_PC_PORT 0 and its own pins.
 #define AIM_UART_NUM				1
 #define AIM_PIN_TX					17
 #define AIM_PIN_RX					18
@@ -24,22 +26,16 @@
 #define AIM_ADDR_MAX				15
 #define AIM_ADDR_DEFAULT			1
 
-// ---- Auto-detect (link mode AUTO, the default) ----
-// While the link is not active, the port is briefly switched to 8E1 and
-// addresses 1..15 are probed (one read of reg 0 each). A reply turns the
-// link on with that address. Only while the PC protocol has been quiet.
-// An auto-found link that gets no reply at all for RELEASE_S gives the
-// port back to the PC protocol and detection resumes.
-#define AIM_DETECT_FIRST_S			3		// first probe after boot
-#define AIM_DETECT_PERIOD_S			120		// next probe while nothing found (every boot probes too)
-#define AIM_DETECT_PC_IDLE_S		10		// skip probing if a PC frame came this recently
-#define AIM_DETECT_TIMEOUT_MS		300		// per address
-#define AIM_DETECT_RELEASE_S		120
+// ---- Start-up, scan and retry ----
+#define AIM_BOOT_DELAY_MS			10000	// after boot, before the first AIM frame (AIM boots slower than the RC)
+#define AIM_RETRY_MS				15000	// AIM silent (all tries failed): next attempt; forever
+#define AIM_DETECT_PERIOD_MS		30000	// scan of addresses 1..15 while no AIM answers (AUTO and ON)
+#define AIM_DETECT_TIMEOUT_MS		300		// per address in a scan
 
 // ---- Bus timing (bench: reply 95-110 ms) ----
 #define AIM_GAP_MS					250		// silence after a reply before the next request (AIM needs >= 200)
 #define AIM_REPLY_TIMEOUT_MS		500
-#define AIM_TRIES					3		// per request; all failed -> link "no reply"
+#define AIM_TRIES					3		// per request; all failed -> retry after AIM_RETRY_MS
 #define AIM_POLL_MS					3000	// start of one poll cycle to the next
 #define AIM_WRITE_DEBOUNCE_MS		400		// quick ▲▲▲: only the last value is sent
 #define AIM_VERIFY_DELAY_MS			2000		// write -> read-back (bench: AC took 5-8 s for mode/fan)
@@ -71,4 +67,4 @@
 #define AIM_ERROR_HISTORY			10		// recent AC errors kept in NVS
 
 // ---- Debug ----
-#define AIM_LOG_FRAMES				1		// [AIM] tx / rx hex on the console
+#define AIM_LOG_FRAMES				1		// every [AIM] tx / rx frame in hex + result (ON while bench testing)

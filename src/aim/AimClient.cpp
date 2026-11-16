@@ -71,6 +71,7 @@ void AimClient::start(uint32_t now) {
   m_cycleDue = true;
   m_pollIdx = -1;
   m_retry.kind = Request::None;
+  m_hold = false;
   m_wDirty = m_verifyMask = 0;
   m_testIdx = -1;
 }
@@ -103,6 +104,10 @@ bool AimClient::pollJobEnabled(int i) const {
 bool AimClient::next(Request &req, uint32_t now) {
   if (!running()) return false;
   if (!m_idle && now - m_lastEnd < AIM_GAP_MS) return false;
+  if (m_hold) {  // AIM silent: wait for the retry time (a comm test goes now)
+    if (m_testIdx < 0 && !due(now, m_holdUntil)) return false;
+    m_hold = false;
+  }
 
   if (m_retry.kind != Request::None) {
     req = m_retry;
@@ -184,12 +189,19 @@ void AimClient::storeReg(uint8_t r, uint16_t v, uint32_t now) {
   }
 }
 
+// All tries failed. Never gives up: AIM_RETRY_MS later the line gets a
+// throw-away frame (the AIM may drop the first one after a quiet line) and
+// the poll cycle starts again. An AIM that never answered yet is still
+// "searching"; one that answered before is "no reply" (values kept, grey).
 void AimClient::failed(const Request &req, uint32_t now) {
   (void)req;
-  setLink(Link::NoReply);
+  setLink(m_state.everValid ? Link::NoReply : Link::Searching);
   dropControl();
   m_pollIdx = -1;
-  m_cycleStart = now;  // next try one poll interval later
+  m_cycleDue = true;
+  m_warmup = true;
+  m_hold = true;
+  m_holdUntil = now + AIM_RETRY_MS;
 }
 
 void AimClient::complete(const Request &req, const uint8_t *rx, size_t rxLen, uint32_t now) {

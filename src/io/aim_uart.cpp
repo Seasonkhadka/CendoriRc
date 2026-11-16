@@ -6,6 +6,7 @@
 #include "driver/uart.h"
 #include "io/rs485_port.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 
 namespace aim_uart {
 
@@ -30,6 +31,8 @@ void UartTransport::close() {
   m_open = false;
   printf("[AIM] UART%d closed\n", m_p.uart);
 }
+
+void UartTransport::pause(uint32_t ms) { vTaskDelay(pdMS_TO_TICKS(ms)); }
 
 size_t UartTransport::transact(const uint8_t *tx, size_t txLen, uint8_t *rx, size_t rxWant,
                                uint32_t timeoutMs) {
