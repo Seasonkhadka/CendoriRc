@@ -317,7 +317,8 @@ void open_wizard(uint8_t kind) {
 
 // Mode only - fan speed and power are untouched. A pressure mode that was
 // never set up opens the setup wizard instead (nothing is sent).
-void fire_mode() {
+// Returns false when the wizard was opened instead of sending.
+bool fire_mode_only(bool &ok) {
   static const char *names[RC::UI_MODE_COUNT] = {"ventilation", "bypass", "clean", "auto", "ai",
                                                  "positive",    "negative", "bypass_positive", "bypass_negative"};
   // 전열 / 바이패스 + 양압 / 음압 -> the RC pressure modes on that air path;
@@ -332,18 +333,38 @@ void fire_mode() {
     const RC::PressureSetup *saved = s_rc.pressureSetup(kind);
     if (!saved || !saved->valid) {
       open_wizard(kind);
-      return;
+      return false;
     }
   }
-  bool ok = RcController::instance().setModeState(names[m]);
+  ok = RcController::instance().setModeState(names[m]);
   s_snap.ahu_mode = s_data.ahu_mode;
   s_snap.vent_sub = s_data.vent_sub;
-  show_result(ok);
+  return true;
 }
 
-void fire_volume() {
-  bool ok = RcController::instance().setVolumeState(std::to_string(s_data.ahu_volume));
-  s_snap.ahu_volume = s_data.ahu_volume;
+// 환기 설정 OK: sends every row the user changed on the page in one go
+// (mode / 방식 first, then fan), so several picks need just one OK.
+// The fan pick is dropped when the new mode picks the fan itself
+// (자동, 양압 / 음압). With nothing changed it re-sends the mode.
+void fire_airflow() {
+  const bool modeChanged = s_data.ahu_mode != s_snap.ahu_mode || s_data.vent_sub != s_snap.vent_sub;
+  const bool fanChanged = s_data.ahu_volume != s_snap.ahu_volume;
+  bool ok = true;
+  if (modeChanged || !fanChanged) {
+    bool sent = false;
+    if (!fire_mode_only(sent)) return;  // wizard opened; it starts the mode itself
+    ok = sent;
+  }
+  if (fanChanged) {
+    const bool pathMode = s_data.ahu_mode == RC::UI_VENTILATION || s_data.ahu_mode == RC::UI_BYPASS;
+    const bool fanByRc = s_data.ahu_mode == RC::UI_AUTO || (pathMode && s_data.vent_sub != 0);
+    if (fanByRc) {
+      s_data.ahu_volume = s_snap.ahu_volume;
+    } else {
+      ok &= RcController::instance().setVolumeState(std::to_string(s_data.ahu_volume));
+      s_snap.ahu_volume = s_data.ahu_volume;
+    }
+  }
   show_result(ok);
 }
 
@@ -3121,16 +3142,12 @@ void handle_ok() {
   if (wizard_key(Key::Ok)) return;
   if (s_in_panel) {
     if (s_mode == Mode::Outer && sel() == 0) {
-      // AHU control: OK sends ONLY the focused row's command - Left/Right
-      // only edited the local pick, nothing was sent yet. Stays in the
-      // panel afterward (success or failure) so other rows can still be
-      // picked and sent in the same visit; Back is what leaves.
-      switch (airflow_row(s_panel_row)) {
-        case AIR_MODE:
-        case AIR_VENT: fire_mode(); break;
-        case AIR_FAN: fire_volume(); break;
-        case AIR_RERUN: open_wizard((uint8_t)s_data.press_kind); break;
-      }
+      // AHU control: Left/Right only edit local picks; OK on any row sends
+      // all changed rows together (fire_airflow). The 다시 설정 row opens
+      // the pressure wizard instead. Stays in the panel afterward; Back
+      // leaves and drops picks that were not sent.
+      if (airflow_row(s_panel_row) == AIR_RERUN) open_wizard((uint8_t)s_data.press_kind);
+      else fire_airflow();
       return;
     }
     if (s_mode == Mode::Outer && sel() == 1 && s_schedTab == 1) {
@@ -3199,7 +3216,7 @@ bool handle_back() {
   if (s_in_panel) {
     // AHU control (sel() == 0) needs no special case here anymore:
     // the generic restore_data() below correctly discards only whatever
-    // local pick was never sent - fire_mode/volume/clean() already lock
+    // local pick was never sent - fire_airflow() already locks
     // a sent field into s_snap the moment it's confirmed, so Back can't
     // undo a row that already reached the controller.
     leave_panel(false);
