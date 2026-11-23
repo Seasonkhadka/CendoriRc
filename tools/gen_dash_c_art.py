@@ -462,13 +462,44 @@ def c_bytes(flat):
     return "\n".join(lines)
 
 
+def dither_rgb565(rgb):
+    """Floyd-Steinberg error diffusion to RGB565 levels (5/6/5 bits).
+
+    Finer than an ordered (Bayer) pattern: no regular grid in the soft glows,
+    so the gradients look smooth on any panel. Returns uint16 0..255 values
+    already on RGB565 steps."""
+    h, w, _ = rgb.shape
+    out = np.empty((h, w, 3), dtype=np.uint16)
+    for c, step in enumerate((8, 4, 8)):
+        cur = rgb[..., c].astype(np.float64).tolist()
+        res = out[..., c]
+        nxt = [0.0] * w
+        for y in range(h):
+            row = cur[y]
+            if y:
+                row = [row[x] + nxt[x] for x in range(w)]
+            nxt = [0.0] * w
+            q = [0] * w
+            carry = 0.0
+            for x in range(w):
+                v = row[x] + carry
+                v = 0.0 if v < 0 else 255.0 if v > 255 else v
+                n = int(v // step) * step
+                q[x] = n
+                e = v - n
+                carry = e * 7 / 16
+                if x:
+                    nxt[x - 1] += e * 3 / 16
+                nxt[x] += e * 5 / 16
+                if x + 1 < w:
+                    nxt[x + 1] += e / 16
+            res[y] = q
+    return out
+
+
 def to_c_rgb565(name, rgb):
     h, w, _ = rgb.shape
-    # ordered dither before quantising to RGB565 (less banding in the glows)
-    bayer = np.array([[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]], dtype=np.float32) / 16.0 - 0.5
-    th = np.tile(bayer, (h // 4 + 1, w // 4 + 1))[:h, :w][..., None]
-    f = rgb.astype(np.float32) + th * np.array([8, 4, 8], dtype=np.float32)
-    f = np.clip(f, 0, 255).astype(np.uint16)
+    f = dither_rgb565(rgb)
     v = ((f[..., 0] >> 3) << 11) | ((f[..., 1] >> 2) << 5) | (f[..., 2] >> 3)
     data = np.empty((h, w, 2), dtype=np.uint8)
     data[..., 0] = v & 0xFF        # little endian, LV_COLOR_16_SWAP 0
