@@ -31,6 +31,7 @@
 #include "io/rs485_link.h"
 #include "io/sensors.h"
 #include "io/touch_buttons.h"
+#include "io/power_led.h"
 #include "port/esp_time.h"
 #include "port/i2c_bus.h"
 #include "net/WifiController.h"
@@ -326,7 +327,7 @@ static void uiRefresh(const RcDto &rc) {
   ui_main_screen_v2::set_lock(rc.ahuLock);
   ui_main_screen_v3::set_lock(rc.ahuLock);
   ui_main_screen_v3::set_heater(rc.heater, rc.heaterRunning);
-  touch::setPowerLed(rc.isRunning());  // power key LED: on while the ERV runs
+  power_led::setOn(rc.isRunning());  // power key light: on while the ERV runs
 
   // Fire alarm (E5 function bit): full-screen red overlay, screen woken up.
   {
@@ -694,6 +695,7 @@ static void appLoop() {
   }
 
   touch::poll();
+  power_led::tick();
 
   // Settings: holding an arrow on a number (ID, VSP, timer, schedule time,
   // clock) keeps stepping it: first repeat after 500 ms, then every 150 ms,
