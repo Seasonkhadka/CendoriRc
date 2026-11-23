@@ -327,6 +327,7 @@ static void uiRefresh(const RcDto &rc) {
   ui_main_screen_v2::set_lock(rc.ahuLock);
   ui_main_screen_v3::set_lock(rc.ahuLock);
   ui_main_screen_v3::set_heater(rc.heater, rc.heaterRunning);
+  power_led::setOn(rc.isRunning());  // power key light: on while the ERV runs
 
   // Fire alarm (E5 function bit): full-screen red overlay, screen woken up.
   {
@@ -561,7 +562,6 @@ static void appSetup() {
   plc_link::holdQ5Off();
   backlight::init(PIN_BL);
   backlight::setBrightness(BL_LEVEL_PCT);
-  power_led::setOn(true);  // power key light on from power-up
 
   printf("[power] GPIO19 LOW (Q5 off), backlight on\n");
 

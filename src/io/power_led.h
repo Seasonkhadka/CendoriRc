@@ -20,8 +20,8 @@
 
 namespace power_led {
 
-// On / off. Only stores the wish; tick() writes it. main.cpp turns it on at
-// power-up.
+// On while the ERV runs (main.cpp uiRefresh). Only stores the wish; tick()
+// writes it.
 void setOn(bool on);
 
 // Call every loop() (same task as the other I2C users of the main loop).
