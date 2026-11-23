@@ -5,22 +5,23 @@
  * U15 channels (schematic sheet 1):
  *   RGB1 R/B/G = LED1/2/3    RGB2 R/B/G = LED4/5/6    (RGB3 = LED7/8/9, not used)
  *   RGB4 R/B/G = LED10/11/12 RGB5 R/B/G = LED13/14/15 LED9 white = LED16
- * The LEDs hang on +5V (the PLC-fed rail that also feeds the backlight), so
- * the current is kept low: PWR_LED_LEVEL.
+ * U15 EN pin: +5V via R70 2k (always enabled in hardware); the register EN
+ * bit and the channel currents are set over I2C by tick().
  */
 #pragma once
 
 #include <stdint.h>
 
-// Analog dimming code 0..63 per channel (ILED = code / 63 x ISET full scale,
-// R73 100k). Low on purpose: up to 13 channels share the weak +5V rail.
-#define PWR_LED_LEVEL 16
+// Analog dimming code 0..63 per channel. 63 = the full current set by R73
+// (schematic: ILED(mA) = 500 / Riset(kohm) = 5 mA with 100k).
+#define PWR_LED_LEVEL 63
 // Colour of the four RGB LEDs while on (0xRRGGBB, scales each channel).
 #define PWR_LED_RGB 0xFFFFFF
 
 namespace power_led {
 
-// On while the ERV runs. Only stores the wish; tick() writes it.
+// On / off. Only stores the wish; tick() writes it. main.cpp turns it on at
+// power-up.
 void setOn(bool on);
 
 // Call every loop() (same task as the other I2C users of the main loop).

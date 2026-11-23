@@ -39,6 +39,23 @@ bool s_want = false;
 int8_t s_applied = -1;  // -1: chip not set up yet
 uint32_t s_lastTryMs = 0;
 bool s_tried = false;
+bool s_scanned = false;
+
+uint8_t rd(uint8_t reg) {
+  uint8_t v = 0xEE;  // 0xEE in the log = no answer
+  i2c_bus::writeThenRead(kAddr, &reg, 1, &v, 1);
+  return v;
+}
+
+// Boot check: which I2C devices answer, and does U15 answer at 0x30.
+void scan() {
+  printf("[LED] I2C scan:");
+  for (uint8_t a = 0x08; a < 0x78; a++)
+    if (i2c_bus::probe(a)) printf(" 0x%02X", a);
+  printf("\n");
+  printf("[LED] U15 0x30 %s, reset regs: 01h=%02X 04h=%02X 05h=%02X 37h=%02X\n",
+         i2c_bus::probe(kAddr) ? "answers" : "NOT answering", rd(kDevCon), rd(kChnEn1), rd(kChnEn2), rd(0x37));
+}
 
 bool wr(uint8_t reg, uint8_t val) {
   const uint8_t b[2] = {reg, val};
@@ -68,6 +85,10 @@ bool setup() {
 void setOn(bool on) { s_want = on; }
 
 void tick() {
+  if (!s_scanned) {
+    s_scanned = true;
+    scan();
+  }
   if (s_applied == (int8_t)s_want) return;
   const uint32_t now = millis();
   if (s_tried && now - s_lastTryMs < 1000) return;  // failed write: retry each 1 s
@@ -77,7 +98,8 @@ void tick() {
   const bool ok = setup() && (!s_want || wr(kDevCon, kDevConOn));
   if (ok) {
     s_applied = (int8_t)s_want;
-    printf("[LED] power key light %s\n", s_want ? "on" : "off");
+    printf("[LED] power key light %s, read back: 01h=%02X 04h=%02X 05h=%02X 37h=%02X 39h=%02X\n",
+           s_want ? "on" : "off", rd(kDevCon), rd(kChnEn1), rd(kChnEn2), rd(0x37), rd(0x39));
   } else if (s_applied == -1) {
     printf("[LED] MP3326 (0x30) not answering\n");
     s_applied = -2;  // keep retrying quietly
