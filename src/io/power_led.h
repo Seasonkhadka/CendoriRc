@@ -1,9 +1,9 @@
 /*
- * Power key light: LED9 (white) + RGB1, RGB2, RGB4, RGB5 behind the power
+ * Power key light: LED9 (white) + RGB1..RGB5 behind the power
  * key, all on the MP3326 LED driver U15 (I2C 0x30, ADDR -> GND via R72 0R).
  *
  * U15 channels (schematic sheet 1):
- *   RGB1 R/B/G = LED1/2/3    RGB2 R/B/G = LED4/5/6    (RGB3 = LED7/8/9, not used)
+ *   RGB1 R/B/G = LED1/2/3    RGB2 R/B/G = LED4/5/6    RGB3 R/B/G = LED7/8/9
  *   RGB4 R/B/G = LED10/11/12 RGB5 R/B/G = LED13/14/15 LED9 white = LED16
  * U15 EN pin: +5V via R70 2k (always enabled in hardware); the register EN
  * bit and the channel currents are set over I2C by tick().

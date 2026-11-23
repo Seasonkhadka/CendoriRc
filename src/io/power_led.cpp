@@ -30,6 +30,7 @@ struct Chan {
 constexpr Chan kChans[] = {
     {1, R},  {2, B},  {3, G},   // RGB1
     {4, R},  {5, B},  {6, G},   // RGB2
+    {7, R},  {8, B},  {9, G},   // RGB3
     {10, R}, {11, B}, {12, G},  // RGB4
     {13, R}, {14, B}, {15, G},  // RGB5
     {16, W},                    // LED9 white
