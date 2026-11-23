@@ -560,7 +560,7 @@ static void appSetup() {
   // boot is visible even if RGB init is slow.
   plc_link::holdQ5Off();
   backlight::init(PIN_BL);
-  backlight::setBrightness(28);
+  backlight::setBrightness(BL_LEVEL_PCT);
 
   printf("[power] GPIO19 LOW (Q5 off), backlight on\n");
 

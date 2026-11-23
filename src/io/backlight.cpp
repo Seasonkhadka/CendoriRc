@@ -14,7 +14,7 @@ ledc_timer_t s_timer = LEDC_TIMER_0;
 bool s_on = false;
 // Low on purpose: PLC-derived +5V cannot feed a full MP3302 load.
 // 50% ramps bright then blanks the panel (rail sag). Keep this modest.
-uint8_t s_brightnessPercent = 28;
+uint8_t s_brightnessPercent = BL_LEVEL_PCT;
 
 constexpr uint32_t kRampMs = 1200; // spreads power-up inrush out
 bool s_ramping = false;
