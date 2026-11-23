@@ -5,6 +5,8 @@
 #include "ui_icons.h"
 #include "fonts/ui_fonts.h"
 #include "ui_lang.h"
+#include "ui_fan_fill.h"
+#include "ui_format.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -16,6 +18,9 @@ namespace ui_main_screen_v2 {
 
 namespace {
 
+lv_obj_t *s_reservation_label = nullptr;
+lv_obj_t *s_resv_row = nullptr;  // invisible while no timer is set
+
 // ---- widgets the setter API below needs to reach again later ----------
 lv_obj_t *s_tooltip_temp_label = nullptr;
 lv_obj_t *s_tooltip_rh_label = nullptr;
@@ -24,11 +29,11 @@ lv_obj_t *s_aqi_num_label = nullptr;
 lv_obj_t *s_aqi_status_label = nullptr;
 lv_obj_t *s_trend_dot = nullptr;
 
-constexpr int kSegCount = 6;
-lv_obj_t *s_fan_segs[kSegCount] = {};  // 0 = bottom
+lv_obj_t *s_fan_zone[2][3] = {};  // [급기, 배기][약, 중, 강] vertical bars, 약 at the bottom
+int s_fan_level = 0;              // 0-3
+int s_fan_vsp[2] = {};            // 급기, 배기 in 0.05 V units (0 = fan not running)
 lv_obj_t *s_fan_level_labels[3] = {};  // 0 약, 1 중, 2 강
-lv_obj_t *s_vsp_supply_label = nullptr;
-lv_obj_t *s_vsp_exhaust_label = nullptr;
+lv_obj_t *s_lock_icon = nullptr;  // under the 급기 / 배기 labels, visible while locked
 
 // ---- style helpers (plain / row / label shared: ui_widgets.h) ----
 
@@ -49,9 +54,7 @@ lv_obj_t *make_card(lv_obj_t *parent, uint32_t bg) {
 
 // ---- AQI trend-chart card ------------------------------------------
 
-constexpr int kSamples = 49; // every 30 min across 24h - dense enough
-                             // that straight segments between points
-                             // read as a smooth curve.
+constexpr int kSamples = 49; // one AQI average per 30 min over 24 h + now (rc/AqiTrend)
 constexpr lv_coord_t kPlotW = 350;
 lv_obj_t *s_trend_fill[kSamples] = {};      // fill columns, recoloured by AQI level
 lv_obj_t *s_trend_line[kSamples - 1] = {};  // stroke segments
@@ -59,17 +62,9 @@ constexpr lv_coord_t kPlotH = 176; // fits the 270px card (shared with
                                     // design 1) alongside the header and
                                     // axis-label rows - see build_trend_card
 
-// Static demo curve: a gentle morning peak (~7h) plus a small evening
-// rise, shaped to resemble the reference mockup. Not live data.
-float trend_value(float hour) {
-  float d = hour - 7.0f;
-  float hump = 0.42f * expf(-(d * d) / (2.0f * 3.0f * 3.0f));
-  float tail = hour > 16.0f ? 0.10f * ((hour - 16.0f) / 8.0f) : 0.0f;
-  float v = 0.38f + hump + tail;
-  if (v < 0.05f) v = 0.05f;
-  if (v > 0.95f) v = 0.95f;
-  return v;
-}
+int s_trend_val[kSamples];        // AQI per point, -1 = no reading (set_trend)
+bool s_trend_init = false;
+lv_obj_t *s_axis_label[5] = {};   // x axis: 24 h ago ... now
 
 lv_obj_t *s_trend_card = nullptr;
 lv_obj_t *s_home_row = nullptr;   // dashboard B's middle row
@@ -79,27 +74,57 @@ lv_point_t *s_trend_pts[kSamples - 1] = {};
 // Places the curve, fill, marker and tooltip for a plot of width plotW
 // (350 at home on dashboard B, narrower when docked in the AC dashboard).
 void layout_trend(lv_coord_t plotW) {
+  if (!s_trend_init) {
+    for (int i = 0; i < kSamples; i++) s_trend_val[i] = -1;
+    s_trend_init = true;
+  }
+  // y scale: 0 .. the highest reading rounded up to 50 (at least 100)
+  int top = 100;
+  for (int v : s_trend_val)
+    if (v > top) top = v;
+  top = (top + 49) / 50 * 50;
+
   lv_coord_t xs[kSamples], ys[kSamples];
   for (int i = 0; i < kSamples; i++) {
-    float hour = (float)i * 24.0f / (kSamples - 1);
     xs[i] = (lv_coord_t)((float)i * plotW / (kSamples - 1));
-    ys[i] = kPlotH - (lv_coord_t)(trend_value(hour) * kPlotH);
+    const int v = s_trend_val[i] < 0 ? 0 : s_trend_val[i];
+    ys[i] = kPlotH - (lv_coord_t)((int32_t)v * (kPlotH - 4) / top);
   }
   const lv_coord_t col_w = plotW / (kSamples - 1) + 2;
   for (int i = 0; i < kSamples; i++) {
-    if (!s_trend_fill[i]) continue;
+    lv_obj_t *col = s_trend_fill[i];
+    if (!col) continue;
+    if (s_trend_val[i] < 0) {
+      lv_obj_add_flag(col, LV_OBJ_FLAG_HIDDEN);
+      continue;
+    }
+    lv_obj_clear_flag(col, LV_OBJ_FLAG_HIDDEN);
     lv_coord_t h = kPlotH - ys[i];
     if (h < 2) h = 2;
-    lv_obj_set_size(s_trend_fill[i], col_w, h);
-    lv_obj_set_pos(s_trend_fill[i], xs[i] - col_w / 2, kPlotH - h);
+    lv_obj_set_size(col, col_w, h);
+    lv_obj_set_pos(col, xs[i] - col_w / 2, kPlotH - h);
   }
   for (int i = 1; i < kSamples; i++) {
-    if (!s_trend_line[i - 1] || !s_trend_pts[i - 1]) continue;
+    lv_obj_t *seg = s_trend_line[i - 1];
+    if (!seg || !s_trend_pts[i - 1]) continue;
+    if (s_trend_val[i - 1] < 0 || s_trend_val[i] < 0) {  // a gap: no line across it
+      lv_obj_add_flag(seg, LV_OBJ_FLAG_HIDDEN);
+      continue;
+    }
+    lv_obj_clear_flag(seg, LV_OBJ_FLAG_HIDDEN);
     s_trend_pts[i - 1][0] = {xs[i - 1], ys[i - 1]};
     s_trend_pts[i - 1][1] = {xs[i], ys[i]};
-    lv_line_set_points(s_trend_line[i - 1], s_trend_pts[i - 1], 2);
+    lv_line_set_points(seg, s_trend_pts[i - 1], 2);
   }
-  const lv_coord_t ex = xs[kSamples - 1], ey = ys[kSamples - 1];
+  // marker + bubble on the newest point that has a reading
+  int last = kSamples - 1;
+  while (last >= 0 && s_trend_val[last] < 0) last--;
+  const bool any = last >= 0;
+  if (s_trend_dot) {
+    if (any) lv_obj_clear_flag(s_trend_dot, LV_OBJ_FLAG_HIDDEN);
+    else lv_obj_add_flag(s_trend_dot, LV_OBJ_FLAG_HIDDEN);
+  }
+  const lv_coord_t ex = any ? xs[last] : plotW, ey = any ? ys[last] : kPlotH;
   if (s_trend_dot) lv_obj_set_pos(s_trend_dot, ex - 5, ey - 5);
   if (s_trend_bubble) {
     lv_coord_t by = ey - 62, bx = ex - 95;
@@ -109,6 +134,8 @@ void layout_trend(lv_coord_t plotW) {
   }
   if (s_trend_dot) lv_obj_set_width(lv_obj_get_parent(s_trend_dot), plotW);
 }
+
+lv_coord_t s_plot_w = kPlotW;  // current plot width (narrower when docked)
 
 void build_trend_card(lv_obj_t *parent) {
   lv_obj_t *card = make_card(parent, CARD_BG);
@@ -184,105 +211,96 @@ void build_trend_card(lv_obj_t *parent) {
   lv_obj_t *axis = make_row(card, LV_PCT(100), 18, 0);
   lv_obj_set_flex_grow(axis, 0);
   lv_obj_set_flex_align(axis, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-  static const char *hourLabels[5] = {"00:00", "06:00", "12:00", "16:00", "24:00"};
-  for (int i = 0; i < 5; i++) make_label(axis, hourLabels[i], &ui_font_xs, TEXT_DIM);
+  static const char *const kAgo[5] = {"-24h", "-18h", "-12h", "-6h", "Now"};
+  for (int i = 0; i < 5; i++) s_axis_label[i] = make_label(axis, kAgo[i], &ui_font_xs, TEXT_DIM);
 }
 
-// ---- heat-recovery card with segmented fan-level meters --------------
+// ---- ventilation card with the fan zone meters ------------------------
 
-constexpr int kLitDemo = 4; // initial "중" level until the first RC refresh
-constexpr lv_coord_t kSegW = 64; // fan level segment width
+constexpr lv_coord_t kBarW = 28;  // one fan's zone bar width
 
-void format_vsp_text(char *buf, size_t n, int units) {
-  if (units <= 0) {
-    snprintf(buf, n, "--");
-    return;
-  }
-  const int cv = units * 5;
-  snprintf(buf, n, "%d.%02dV", cv / 100, cv % 100);
-}
-
-// Lights the bottom 2 segments per fan level (1 약 / 2 중 / 3 강) and
-// highlights the matching level label.
-void style_fan_meter(int level) {
-  const int lit = level * 2;
-  for (int seg = 0; seg < kSegCount; seg++) {
-    lv_obj_t *s = s_fan_segs[seg];
-    if (!s) continue;
-    const bool on = seg < lit;
-    const bool marker = seg == lit - 1;
-    lv_obj_set_style_bg_color(s, c(!on ? TRACK : (marker ? TEXT_PRIMARY : ACCENT_CYAN)), 0);
-    lv_obj_set_style_shadow_width(s, marker ? 8 : 0, 0);
-    lv_obj_set_style_shadow_color(s, c(ACCENT_CYAN), 0);
-    lv_obj_set_style_shadow_opa(s, LV_OPA_60, 0);
+// Fills each fan's 약 / 중 / 강 bars (ui_fan_fill::zone) and highlights
+// the current level label.
+void style_fan_meter() {
+  for (int f = 0; f < 2; f++) {
+    for (int z = 0; z < 3; z++) {
+      lv_obj_t *bar = s_fan_zone[f][z];
+      if (!bar) continue;
+      const int v = ui_fan_fill::zone(s_fan_level, s_fan_vsp[f], s_fan_vsp[1 - f], z);
+      lv_bar_set_value(bar, v, LV_ANIM_OFF);
+      lv_obj_set_style_bg_opa(bar, v > 0 ? LV_OPA_COVER : LV_OPA_TRANSP, LV_PART_INDICATOR);
+    }
   }
   for (int i = 0; i < 3; i++) {
     lv_obj_t *l = s_fan_level_labels[i];
     if (!l) continue;
-    const bool cur = (i + 1) == level;
+    const bool cur = (i + 1) == s_fan_level;
     lv_obj_set_style_text_color(l, c(cur ? ACCENT_CYAN : TEXT_SECONDARY), 0);
     lv_obj_set_style_text_font(l, cur ? &ui_font_sm : &ui_font_xs, 0);
   }
 }
 
-lv_obj_t *build_vsp_col(lv_obj_t *parent, const char *tag, lv_obj_t **out_value) {
+// One fan: 강 / 중 / 약 bars stacked (약 at the bottom), its name below.
+void build_zone_stack(lv_obj_t *parent, int f, const char *tag, lv_coord_t h) {
   lv_obj_t *col = make_plain(parent);
-  lv_obj_set_size(col, 78, LV_PCT(100));
+  lv_obj_set_size(col, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
   lv_obj_set_flex_flow(col, LV_FLEX_FLOW_COLUMN);
-  lv_obj_set_flex_align(col, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+  lv_obj_set_flex_align(col, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
   lv_obj_set_style_pad_row(col, 4, 0);
-  make_label(col, tag, &ui_font_sm, TEXT_SECONDARY);
-  *out_value = make_label(col, "--", &ui_font_md, TEXT_PRIMARY);
-  return col;
+  lv_obj_t *stack = make_plain(col);
+  lv_obj_set_size(stack, kBarW, h);
+  lv_obj_set_flex_flow(stack, LV_FLEX_FLOW_COLUMN);
+  lv_obj_set_flex_align(stack, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+  for (int z = 2; z >= 0; z--) {
+    lv_obj_t *bar = lv_bar_create(stack);
+    lv_obj_remove_style_all(bar);
+    lv_obj_set_size(bar, kBarW, (h - 2 * 6) / 3);  // taller than wide: fills bottom-up
+    lv_bar_set_range(bar, 0, 100);
+    lv_bar_set_value(bar, 0, LV_ANIM_OFF);
+    lv_obj_set_style_radius(bar, 4, LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(bar, LV_OPA_COVER, LV_PART_MAIN);
+    lv_obj_set_style_bg_color(bar, c(TRACK), LV_PART_MAIN);
+    lv_obj_set_style_radius(bar, 4, LV_PART_INDICATOR);
+    lv_obj_set_style_bg_color(bar, c(ACCENT_CYAN), LV_PART_INDICATOR);
+    lv_obj_set_style_bg_opa(bar, LV_OPA_TRANSP, LV_PART_INDICATOR);
+    s_fan_zone[f][z] = bar;
+  }
+  make_label(col, tag, &ui_font_xs, TEXT_SECONDARY);
 }
 
 lv_obj_t *build_fan_diagram(lv_obj_t *parent) {
-  lv_obj_t *row = make_row(parent, LV_PCT(100), LV_PCT(100), 10);
+  // meters, then the lock icon centred under the 급기 / 배기 names
+  lv_obj_t *row = make_plain(parent);
+  lv_obj_set_size(row, LV_PCT(100), LV_PCT(100));
   lv_obj_set_flex_grow(row, 1);
+  lv_obj_set_flex_flow(row, LV_FLEX_FLOW_COLUMN);
   lv_obj_set_flex_align(row, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-
-  build_vsp_col(row, tr("급기", "Supply"), &s_vsp_supply_label);
+  lv_obj_set_style_pad_row(row, 4, 0);
 
   lv_obj_t *meterRow = make_row(row, LV_SIZE_CONTENT, LV_SIZE_CONTENT, 8);
+  lv_obj_set_flex_align(meterRow, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
 
-  const lv_coord_t meterH = 134; // fits the 270px card alongside the
-                                  // badge pill and reservation rows
+  const lv_coord_t meterH = 126; // + the fan name below, fits the 270px card
+                                  // alongside the badge pill and timer rows
 
   lv_obj_t *labels = make_plain(meterRow);
   lv_obj_set_size(labels, LV_SIZE_CONTENT, meterH);
   lv_obj_set_flex_flow(labels, LV_FLEX_FLOW_COLUMN);
-  lv_obj_set_flex_align(labels, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_CENTER);
+  lv_obj_set_flex_align(labels, LV_FLEX_ALIGN_SPACE_AROUND, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_CENTER);
   s_fan_level_labels[2] = make_label(labels, tr("강", "High"), &ui_font_xs, TEXT_SECONDARY);
-  s_fan_level_labels[1] = make_label(labels, tr("중", "Mid"), &ui_font_sm, ACCENT_CYAN);
+  s_fan_level_labels[1] = make_label(labels, tr("중", "Mid"), &ui_font_xs, TEXT_SECONDARY);
   s_fan_level_labels[0] = make_label(labels, tr("약", "Low"), &ui_font_xs, TEXT_SECONDARY);
 
-  lv_obj_t *bar = make_plain(meterRow);
-  lv_obj_set_size(bar, kSegW, meterH);
-  lv_obj_set_flex_flow(bar, LV_FLEX_FLOW_COLUMN);
-  lv_obj_set_flex_align(bar, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-  for (int seg = kSegCount - 1; seg >= 0; seg--) {
-    bool lit = seg < kLitDemo;
-    bool marker = seg == kLitDemo - 1; // topmost lit segment = current level
+  build_zone_stack(meterRow, 0, tr("급기", "Supply"), meterH);
+  build_zone_stack(meterRow, 1, tr("배기", "Exhaust"), meterH);
+  style_fan_meter();
 
-    lv_obj_t *s = lv_obj_create(bar);
-    s_fan_segs[seg] = s;
-    lv_obj_remove_style_all(s);
-    lv_obj_set_size(s, LV_PCT(100), 20);
-    lv_obj_set_style_radius(s, 3, 0);
-    lv_obj_set_style_bg_opa(s, LV_OPA_COVER, 0);
-    lv_obj_set_style_bg_color(s, c(!lit ? TRACK : (marker ? TEXT_PRIMARY : ACCENT_CYAN)), 0);
-    if (marker) {
-      lv_obj_set_style_shadow_width(s, 8, 0);
-      lv_obj_set_style_shadow_color(s, c(ACCENT_CYAN), 0);
-      lv_obj_set_style_shadow_opa(s, LV_OPA_60, 0);
-    }
-  }
-
-  build_vsp_col(row, tr("배기", "Exhaust"), &s_vsp_exhaust_label);
+  s_lock_icon = ui_icons::lock(row, 16, c(WARN));
+  lv_obj_set_style_opa(s_lock_icon, LV_OPA_TRANSP, 0);  // set_lock()
   return row;
 }
 
-void build_heat_recovery_card(lv_obj_t *parent) {
+void build_ventilation_card(lv_obj_t *parent) {
   lv_obj_t *card = make_card(parent, CARD_BG);
   lv_obj_set_size(card, LV_PCT(100), LV_PCT(100));
   lv_obj_set_flex_grow(card, 1);
@@ -303,7 +321,7 @@ void build_heat_recovery_card(lv_obj_t *parent) {
   lv_obj_set_flex_align(pill, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
   lv_obj_set_style_pad_column(pill, 6, 0);
   ui_icons::refresh(pill, 18, c(BADGE_TEXT));
-  s_mode_badge_label = make_label(pill, tr("전열교환", "HEAT RECOVERY"), &ui_font_sm, BADGE_TEXT);
+  s_mode_badge_label = make_label(pill, tr("전열 모드", "VENTILATION"), &ui_font_sm, BADGE_TEXT);
 
   build_fan_diagram(card);
 
@@ -311,7 +329,9 @@ void build_heat_recovery_card(lv_obj_t *parent) {
   lv_obj_set_flex_grow(resv, 0);
   lv_obj_set_flex_align(resv, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
   ui_icons::clock(resv, 16, c(TEXT_SECONDARY));
-  make_label(resv, tr("가동예약 08:00", "Start 08:00"), &ui_font_sm, TEXT_SECONDARY);
+  s_reservation_label = make_label(resv, "", &ui_font_sm, TEXT_SECONDARY);
+  lv_obj_set_style_opa(resv, LV_OPA_TRANSP, 0);  // shown only while a timer is set
+  s_resv_row = resv;
 }
 
 } // namespace
@@ -329,7 +349,7 @@ lv_obj_t *create(lv_obj_t *parent) {
 
   lv_obj_t *mid_row = make_row(root, LV_PCT(100), 270, 12);
   build_trend_card(mid_row);
-  build_heat_recovery_card(mid_row);
+  build_ventilation_card(mid_row);
 
   ui_dashboard_chrome::build_bottom_bar(root);
 
@@ -378,11 +398,13 @@ void dock_trend_card(lv_obj_t *row, lv_coord_t width) {
   if (row) {
     lv_obj_set_flex_grow(s_trend_card, 0);
     lv_obj_set_size(s_trend_card, width, LV_PCT(100));
-    layout_trend(width - 28);  // card padding 14 + 14
+    s_plot_w = width - 28;  // card padding 14 + 14
+    layout_trend(s_plot_w);
   } else {
     lv_obj_set_size(s_trend_card, LV_PCT(100), LV_PCT(100));
     lv_obj_set_flex_grow(s_trend_card, 1);
-    layout_trend(kPlotW);
+    s_plot_w = kPlotW;
+    layout_trend(s_plot_w);
   }
 }
 
@@ -392,19 +414,45 @@ void set_mode_badge(const char *text) {
 
 void set_fan_level(int level) {
   if (level < 0 || level > 3) return;
-  style_fan_meter(level);
+  s_fan_level = level;
+  style_fan_meter();
 }
 
 void set_fan_vsp(int supply_units, int exhaust_units) {
-  char buf[16];
-  if (s_vsp_supply_label) {
-    format_vsp_text(buf, sizeof(buf), supply_units);
-    lv_label_set_text(s_vsp_supply_label, buf);
+  s_fan_vsp[0] = supply_units;
+  s_fan_vsp[1] = exhaust_units;
+  style_fan_meter();  // the meters only - no VSP text on the dashboard
+}
+
+void set_reservation(int type, int minutes) {
+  ui_format::timer_row(s_resv_row, s_reservation_label, type, minutes);
+}
+
+void set_trend(const int values[], int count, int now_min_of_day) {
+  for (int i = 0; i < kSamples; i++) {
+    const int j = count - kSamples + i;  // right-align: the last value is now
+    s_trend_val[i] = j >= 0 && j < count ? values[j] : -1;
   }
-  if (s_vsp_exhaust_label) {
-    format_vsp_text(buf, sizeof(buf), exhaust_units);
-    lv_label_set_text(s_vsp_exhaust_label, buf);
+  s_trend_init = true;
+  layout_trend(s_plot_w);
+  // x axis: clock times when the clock is set, else hours ago
+  static const char *const kAgo[5] = {"-24h", "-18h", "-12h", "-6h", "Now"};
+  for (int i = 0; i < 5; i++) {
+    if (!s_axis_label[i]) continue;
+    if (now_min_of_day < 0) {
+      lv_label_set_text(s_axis_label[i], kAgo[i]);
+      continue;
+    }
+    const int m = ((now_min_of_day - (4 - i) * 360) % 1440 + 1440) % 1440;
+    char buf[12];
+    ui_format::clock(buf, sizeof(buf), m / 60, m % 60);
+    lv_label_set_text(s_axis_label[i], buf);
   }
+}
+
+// Lock icon under the 급기 / 배기 labels while the ERV is locked (잠금).
+void set_lock(bool locked) {
+  if (s_lock_icon) lv_obj_set_style_opa(s_lock_icon, locked ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
 }
 
 } // namespace ui_main_screen_v2

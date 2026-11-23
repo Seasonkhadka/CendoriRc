@@ -88,7 +88,7 @@ Sample screen in firmware: `src/ui/ui_main_screen_samsung.cpp` = 4th dashboard
 - Keys: ▲▼ focus, OK edit, ◀▶ field (AC: set temp -> mode -> fan, 환기:
   mode -> fan), ▲▼ value, OK save (AC: "적용 중..." until the read-back
   matches), Back cancel, OK hold 2 s = focused device ON/OFF, focus returns
-  to 냉난방 after AIM_FOCUS_IDLE_S. 환기 modes here: 전열교환 / 바이패스 /
+  to 냉난방 after AIM_FOCUS_IDLE_S. 환기 modes here: 전열 모드 / 바이패스 /
   청정 / 자동 (양압 / 음압 via settings).
 - Room temperature: addr 7, x10, signed 16-bit.
 

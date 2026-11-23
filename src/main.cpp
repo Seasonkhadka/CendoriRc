@@ -23,6 +23,7 @@
 #include "freertos/task.h"
 
 #include "aim/AcController.h"
+#include "rc/RcCaps.h"
 #include "sched/WeeklyScheduler.h"
 #include "io/backlight.h"
 #include "io/plc_link.h"
@@ -34,10 +35,14 @@
 #include "port/i2c_bus.h"
 #include "net/WifiController.h"
 #include "rc/AirIndex.h"
+#include "port/nvs_util.h"
+#include "rc/AqiTrend.h"
 #include "rc/RcConfig.h"
 #include "rc/RcController.h"
 #include "ui/ui_dashboard_chrome.h"
+#include "ui/ui_alarm.h"
 #include "ui/ui_lang.h"
+#include "ui/ui_format.h"
 #include "ui/ui_main_screen.h"
 #include "ui/ui_main_screen_v2.h"
 #include "ui/ui_main_screen_v3.h"
@@ -201,6 +206,47 @@ static AQI::Result refreshAirIndex(const RC::SensorCache &cache) {
   return r;
 }
 
+// ---- 24 h AQI trend (dashboard B graph) ----
+// Half-hour averages. With the clock set the history is kept in NVS across
+// power-offs; without it, it runs on uptime and starts empty at each boot.
+static aqi_trend::Trend s_trend;
+static int s_trendBase = -1;  // 0 uptime, 1 clock
+
+static uint32_t daysFromCivil(int y, int m, int d) {  // days since 1970-01-01
+  y -= m <= 2;
+  const int era = y / 400;
+  const int yoe = y - era * 400;
+  const int doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d - 1;
+  const int doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+  return (uint32_t)(era * 146097 + doe - 719468);
+}
+
+static void feedTrend(int aqi) {
+  static uint32_t s_uiMs = 0;
+  static bool s_shown = false;
+  const bool clock = sensors::hasRtc() && sensors::getYear() >= 2024;
+  const int minOfDay = clock ? sensors::getHour24() * 60 + sensors::getMinute() : -1;
+  const uint32_t nowMin = clock ? daysFromCivil(sensors::getYear(), sensors::getMonth(), sensors::getDay()) * 1440u +
+                                      (uint32_t)minOfDay
+                                : millis() / 60000u;
+  if (s_trendBase != (clock ? 1 : 0)) {  // boot, or the clock just got set
+    s_trend.reset();
+    aqi_trend::Store st;
+    if (clock && nvs_util::loadBlob("aqi_trend", "h", &st, sizeof(st))) s_trend.load(st, nowMin);
+    s_trendBase = clock ? 1 : 0;
+  }
+  const bool done = s_trend.add(nowMin, aqi);
+  if (done && clock) nvs_util::saveBlob("aqi_trend", "h", &s_trend.store(), sizeof(aqi_trend::Store));
+  const uint32_t ms = millis();
+  if (done || !s_shown || ms - s_uiMs >= 30000) {
+    int v[aqi_trend::kPoints];
+    s_trend.values(v);
+    ui_main_screen_v2::set_trend(v, aqi_trend::kPoints, minOfDay);
+    s_uiMs = ms;
+    s_shown = true;
+  }
+}
+
 // Pushes the RC's own sensor readings into both dashboards (both stay
 // alive, only one is on screen) and into the controller's cache for the
 // B6/B7/B8 replies. TVOC on the wire is ug/m3; the dashboard shows ppb.
@@ -248,10 +294,11 @@ static void refreshLocalSensors() {
   }
   RcController::instance().setLocalSensors(cache);
   const AQI::Result aqi = refreshAirIndex(cache);
+  feedTrend(aqi.level == AQI::NONE ? -1 : (int)std::lround(aqi.aqi));
 
   static uint32_t lastPrintMs = 0;
   uint32_t now = millis();
-  if (now - lastPrintMs >= 500) {
+  if (now - lastPrintMs >= 5000) {
     lastPrintMs = now;
     printf("[SEN] indoor T=%.1fC RH=%.0f%% CO2=%d VOC=%d(idx %d) CO=%d(%dmV) PM2.5=%d PM10=%d aqi=%d\n",
            cache.hasTemp ? cache.tempC : -99.0f, cache.hasTemp ? cache.humidity : -1.0f,
@@ -263,20 +310,30 @@ static void refreshLocalSensors() {
 }
 
 static const char *modeBadge(const RcDto &rc) {
-  static const char *names[RC::UI_MODE_COUNT] = {"전열교환", "바이패스", "청정", "자동", "AI 모드",
-                                                 "양압 모드", "음압 모드", "바이패스 양압", "바이패스 음압"};
-  static const char *namesEn[RC::UI_MODE_COUNT] = {"HEAT RECOVERY", "BYPASS", "CLEAN", "AUTO", "AI",
-                                                   "POSITIVE", "NEGATIVE", "BYPASS POSITIVE", "BYPASS NEGATIVE"};
+  static_assert(RC::UI_MODE_COUNT == 9, "ui_format mode names");
   if (!rc.isRunning()) return tr("정지", "OFF");
-  if (rc.autoActive() && rc.effectiveClean()) return tr("자동 청정", "AUTO CLEAN");
-  return tr(names[rc.uiMode()], namesEn[rc.uiMode()]);
+  if (rc.autoActive() && rc.clean) return tr("자동 청정", "AUTO CLEAN");  // clean as MAIN reports it
+  return tr(ui_format::mode_ko(rc.uiMode()), ui_format::mode_en(rc.uiMode()));
 }
 
 // RcController data callback - UI task only.
 static void uiRefresh(const RcDto &rc) {
-  // Shown from RcDto only - the same values the next B5 carries (sleep -> low,
-  // auto -> the RC's own Table 4 result).
+  // Shown from RcDto only - the same values the next B5 carries (sleep -> low;
+  // auto -> the fan / clean the ERV itself chose and reported).
   ui_main_screen::set_mode_badge(modeBadge(rc));
+  ui_dashboard_chrome::set_heater(rc.heater, rc.heaterRunning);
+  ui_main_screen::set_lock(rc.ahuLock);
+  ui_main_screen_v2::set_lock(rc.ahuLock);
+  ui_main_screen_v3::set_lock(rc.ahuLock);
+  ui_main_screen_v3::set_heater(rc.heater, rc.heaterRunning);
+
+  // Fire alarm (E5 function bit): full-screen red overlay, screen woken up.
+  {
+    static bool s_fire = false;
+    if (rc.fireAlarm && !s_fire) backlight::set(true);
+    s_fire = rc.fireAlarm;
+    ui_alarm::set_fire(rc.fireAlarm);
+  }
   ui_main_screen_v2::set_mode_badge(modeBadge(rc));
   ui_main_screen_samsung::set_erv(rc, modeBadge(rc));
   const uint8_t vol = rc.effectiveVolume();
@@ -312,21 +369,30 @@ static void uiRefresh(const RcDto &rc) {
   }
   const int fanLevel = rc.isRunning() ? vol : 0;
   ui_main_screen_v3::set_fan(fanLevel, rc.errCode & (PLC::SUPPLY_FAN_ERR | PLC::EXHAUST_FAN_ERR));
-  if (rc.mode == RC::START_RESERVE) ui_main_screen_v3::set_reservation(1, rc.startMin);
-  else if (rc.mode == RC::STOP_RESERVE) ui_main_screen_v3::set_reservation(2, rc.stopMin);
-  else ui_main_screen_v3::set_reservation(0, 0);
+  {
+    const int type = rc.mode == RC::START_RESERVE ? 1 : rc.mode == RC::STOP_RESERVE ? 2 : 0;
+    // minutes left, counting down; the picked value until the RC countdown is armed
+    const int left = RcController::instance().reserveLeftMin();
+    const int min = type == 0 ? 0 : left >= 0 ? left : type == 1 ? rc.startMin : rc.stopMin;
+    ui_main_screen::set_reservation(type, min);  // A / B: hidden while no timer is set
+    ui_main_screen_v2::set_reservation(type, min);
+    ui_main_screen_v3::set_reservation(type, min);
+  }
 
   // VSP for the active fan step (약/중/강) and current 전열/바이패스 set
   // (pressure modes: the setpoint table the RC sent to MAIN).
   uint8_t supplyVsp = 0;
   uint8_t exhaustVsp = 0;
   rc.currentVsp(supplyVsp, exhaustVsp);
-  ui_main_screen::set_fan_vsp(supplyVsp, exhaustVsp);
-  ui_main_screen_v2::set_fan_vsp(supplyVsp, exhaustVsp);
-  // Dashboard C: "--" for a fan that is stopped (OFF, 배기모드 -> supply off,
-  // 급기모드 -> exhaust off).
-  ui_main_screen_v3::set_fan_vsp((fanLevel && !rc.exhaust) ? supplyVsp : 0,
-                                 (fanLevel && !rc.supply) ? exhaustVsp : 0);
+  // "--" and an empty gauge for a fan that is stopped (OFF, 배기모드 ->
+  // supply off, 급기모드 -> exhaust off).
+  {
+    const int sup = (fanLevel && !rc.exhaust) ? supplyVsp : 0;
+    const int exh = (fanLevel && !rc.supply) ? exhaustVsp : 0;
+    ui_main_screen::set_fan_vsp(sup, exh);
+    ui_main_screen_v2::set_fan_vsp(sup, exh);
+    ui_main_screen_v3::set_fan_vsp(sup, exh);
+  }
 
   // Old RC error codes (SHR-L2 2.7): E1 supply fan, E2 exhaust fan, E3 both.
   const bool supErr = rc.errCode & PLC::SUPPLY_FAN_ERR;
@@ -340,6 +406,10 @@ static void uiRefresh(const RcDto &rc) {
   else if (rc.filterReplaceDue()) // MAIN's alarm bit, or the RC's own 2,000 h count
     status = tr("필터 교체", "Replace filter");
   else if (rc.errCode & PLC::FILTER_CLEAN_ALARM) status = tr("필터 청소", "Clean filter");
+  // Bath / hood interlock (E5 function bits): the ERV is boosting for it.
+  else if (rc.bathLink && rc.hoodLink) status = tr("화장실·후드 연동", "Bath + hood link"), statusOk = true;
+  else if (rc.bathLink) status = tr("화장실 연동", "Bath link"), statusOk = true;
+  else if (rc.hoodLink) status = tr("후드 연동", "Hood link"), statusOk = true;
   else statusOk = true;
   ui_dashboard_chrome::set_filter_status(status, statusOk);
   ui_main_screen_v3::set_filter_status(status, statusOk);
@@ -427,6 +497,12 @@ static void onButtonPress(touch::Button b) {
   if (b == touch::Button::Power) {
     if (millis() < 2000) return;
     const RcDto rc = RcController::instance().getState();
+    // Start timer waiting with the screen dim / off: first press only brings
+    // the screen back (the countdown stays); the next press starts the unit now.
+    if (rc.mode == RC::START_RESERVE && (!backlight::isOn() || backlight::isDim())) {
+      backlight::set(true);
+      return;
+    }
     const bool running = rc.isRunning();
     if (RcController::instance().setPowerState(!running)) backlight::set(!running);
     return;
@@ -464,6 +540,7 @@ static void onButtonPress(touch::Button b) {
   switch (b) {
     case touch::Button::Setting:
       lv_scr_load(s_settingsScreen);
+      ui_settings_screen::on_show();  // preview = live state, not the last draw
       break;
     case touch::Button::Left:
       stepDashboard(-1);
@@ -482,7 +559,7 @@ static void appSetup() {
   // boot is visible even if RGB init is slow.
   plc_link::holdQ5Off();
   backlight::init(PIN_BL);
-  backlight::setBrightness(50);
+  backlight::setBrightness(28);
 
   printf("[power] GPIO19 LOW (Q5 off), backlight on\n");
 
@@ -512,7 +589,7 @@ static void appSetup() {
   // bounce buffer in fast internal SRAM absorbs that - the DMA reads from
   // it instead of PSRAM directly. 10 lines is the usual starting point in
   // Espressif's own RGB+PSRAM examples.
-  panel_config.bounce_buffer_size_px = 800 * 10;
+  panel_config.bounce_buffer_size_px = 800 * 20;
   panel_config.dma_burst_size = 64;
   panel_config.hsync_gpio_num = (gpio_num_t)PIN_HS;
   panel_config.vsync_gpio_num = (gpio_num_t)PIN_VS;
@@ -582,7 +659,8 @@ static void appSetup() {
   sensors::init(PIN_CO_ADC);
 
   // Settings must be loaded before the first reply to MAIN.
-  RcController::instance().init();
+  RcController::instance().init();  // also nvs_flash_init
+  rc_caps::load();                   // 기기 설정 > 기능 설정 (바이패스 / 청정 있음)
   RcController::instance().setDataCallback(uiRefresh);
   plc_link::init();
   plc_protocol::init();
@@ -616,22 +694,69 @@ static void appLoop() {
 
   touch::poll();
 
-  // Old RC 3.4: hold Up + Down for 3 s on the dashboard toggles heater use.
+  // Settings: holding an arrow on a number (ID, VSP, timer, schedule time,
+  // clock) keeps stepping it: first repeat after 500 ms, then every 150 ms,
+  // faster (60 ms) after 2 s.
   {
-    static uint32_t s_comboStartMs = 0;
-    static bool s_comboFired = false;
-    const bool held = !settingsIsOpen() && touch::isPressed(touch::Button::Up) &&
-                      touch::isPressed(touch::Button::Down);
-    if (!held) {
-      s_comboStartMs = 0;
-      s_comboFired = false;
-    } else if (s_comboStartMs == 0) {
-      s_comboStartMs = millis();
-    } else if (!s_comboFired && millis() - s_comboStartMs >= 3000) {
-      s_comboFired = true;
-      const bool on = !RcController::instance().getState().heater;
-      RcController::instance().setFunctionState("heater", on);
-      printf("[KEY] Up+Down 3s -> heater %s\n", on ? "ON" : "OFF");
+    static const touch::Button kArrows[4] = {touch::Button::Up, touch::Button::Down, touch::Button::Left,
+                                             touch::Button::Right};
+    static int s_heldDir = -1;
+    static uint32_t s_heldSince = 0, s_nextRepeat = 0;
+    int dir = -1, count = 0;
+    if (settingsIsOpen()) {
+      for (int i = 0; i < 4; i++) {
+        if (touch::isPressed(kArrows[i])) {
+          dir = i;
+          count++;
+        }
+      }
+    }
+    if (count != 1) dir = -1;  // none, or two arrows at once
+    const uint32_t now = millis();
+    if (dir != s_heldDir) {
+      s_heldDir = dir;
+      s_heldSince = now;
+      s_nextRepeat = now + 500;
+    } else if (dir >= 0 && (int32_t)(now - s_nextRepeat) >= 0) {
+      s_nextRepeat = now + (now - s_heldSince >= 2000 ? 60 : 150);
+      if (ui_settings_screen::key_repeats(dir)) onButtonPress(kArrows[dir]);
+    }
+  }
+
+  // Dashboard key combos, held for 3 s (each fires once per hold):
+  //   ▲ + ▼  heater use on / off (old RC 3.4)
+  //   ◀ + ▶  lock / unlock (잠금). The ◀ and ▶ presses each step the dashboard
+  //          once, so holding both leaves the same dashboard on screen.
+  {
+    struct Combo {
+      touch::Button a, b;
+      uint32_t startMs;
+      bool fired;
+    };
+    static Combo s_combo[2] = {{touch::Button::Up, touch::Button::Down, 0, false},
+                               {touch::Button::Left, touch::Button::Right, 0, false}};
+    for (int i = 0; i < 2; i++) {
+      Combo &k = s_combo[i];
+      const bool held = !settingsIsOpen() && touch::isPressed(k.a) && touch::isPressed(k.b);
+      if (!held) {
+        k.startMs = 0;
+        k.fired = false;
+      } else if (k.startMs == 0) {
+        k.startMs = millis();
+      } else if (!k.fired && millis() - k.startMs >= 3000) {
+        k.fired = true;
+        RcController &rc = RcController::instance();
+        const RcDto st = rc.getState();
+        if (i == 0) {
+          const bool on = !st.heater;
+          rc.setFunctionState("heater", on);
+          printf("[KEY] Up+Down 3s -> heater %s\n", on ? "ON" : "OFF");
+        } else {
+          const bool lock = !st.ahuLock;  // unlock is allowed while locked
+          const bool ok = rc.setFunctionState("lock", lock);
+          printf("[KEY] Left+Right 3s -> %s%s\n", lock ? "LOCK" : "UNLOCK", ok ? "" : " (refused)");
+        }
+      }
     }
   }
   plc_protocol::poll();
@@ -639,6 +764,12 @@ static void appLoop() {
 
   if (sensors::poll()) refreshLocalSensors();
   RcController::instance().uiTick();
+  // timers switch the screen: start timer set -> dim (ERV off, countdown
+  // still readable), start timer done -> full, stop timer done -> off
+  if (const int req = RcController::instance().takeScreenRequest()) {
+    if (req == 3) backlight::setDim(true);
+    else backlight::set(req == 1);
+  }
   WifiController::instance().uiTick();
   acUiSync();
   weekly_scheduler::tick();

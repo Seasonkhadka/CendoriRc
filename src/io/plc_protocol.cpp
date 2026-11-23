@@ -15,6 +15,9 @@ namespace plc_protocol {
 
 namespace {
 
+// Per-burst dumps starve the RGB bounce ISR (PSRAM fb). Health still prints.
+constexpr bool kLogFrames = false;
+
 // Per 1.3, MAIN's cycle is charge(100ms)->TX(50ms)->charge(100ms)->RX(50ms)
 // -> ... - RC's reply has to land once MAIN's RX window opens, not during
 // MAIN's own TX or the charge period before it. From "MAIN starts
@@ -27,6 +30,14 @@ namespace {
 // found no reaction at any fixed value) with a value computed per-reply
 // from the real timing of the burst that triggered it.
 constexpr uint32_t kReplyDelayMs = 140;
+// Burst end = last byte + this quiet gap (poll() below).
+constexpr int64_t kBurstGapUs = 30 * 1000;
+// The reply is timed from the real end of MAIN's burst (byte timestamps), not
+// from when the app loop got round to it - a slow screen redraw must not push
+// the reply into MAIN's next TX window. A reply that would go out more than
+// this late is skipped (a collision garbles both frames and can upset MAIN).
+constexpr int64_t kReplyLateMaxUs = 40 * 1000;
+int s_lateSkipped = 0;  // replies skipped as too late (health line)
 
 Snapshot s_snap;
 bool s_pollPending = false;
@@ -66,6 +77,7 @@ void frameToBytes(const T &f, uint8_t *out6) {
 }
 
 void logFrame(const char *dir, const uint8_t *f) {
+  if (!kLogFrames) return;
   printf("[PLC] %s %02X %02X %02X %02X %02X %02X\n", dir, f[0], f[1], f[2], f[3], f[4], f[5]);
 }
 
@@ -167,16 +179,26 @@ void handleA6(const PLC::a6 &f) {
 
 // The reply content comes from RcController (onPlcReplyDue), built at the
 // reply moment so it carries the latest state, including an E5 just applied.
-void replyTo(uint8_t header, float burstDurationMs) {
-  vTaskDelay(pdMS_TO_TICKS(kReplyDelayMs));
+void replyTo(uint8_t header, float burstDurationMs, int64_t burstEndUs) {
+  const int64_t dueUs = burstEndUs + kBurstGapUs + (int64_t)kReplyDelayMs * 1000;
+  const int64_t waitUs = dueUs - esp_timer_get_time();
+  if (waitUs < -kReplyLateMaxUs) {
+    s_lateSkipped++;
+    return;
+  }
+  if (waitUs > 0) vTaskDelay(pdMS_TO_TICKS((uint32_t)((waitUs + 999) / 1000)));
   uint8_t out[6];
   if (!onPlcReplyDue(header, out)) return;
   bool ok = plc_link::sendBytes(out, sizeof(out));
-  printf("[PLC] reply to %02X delay=%ums (burst=%.2fms)\n", header, (unsigned)kReplyDelayMs,
-         burstDurationMs);
-  if (ok) {
-    LOGI("%02X TX: %s", out[0], PlcService::toHex(out, sizeof(out)).c_str());
-  } else {
+  if (kLogFrames) {
+    printf("[PLC] reply to %02X delay=%ums (burst=%.2fms)\n", header, (unsigned)kReplyDelayMs,
+           burstDurationMs);
+    if (ok) {
+      LOGI("%02X TX: %s", out[0], PlcService::toHex(out, sizeof(out)).c_str());
+    } else {
+      LOGW("%02X TX FAIL: %s", out[0], PlcService::toHex(out, sizeof(out)).c_str());
+    }
+  } else if (!ok) {
     LOGW("%02X TX FAIL: %s", out[0], PlcService::toHex(out, sizeof(out)).c_str());
   }
 }
@@ -226,19 +248,15 @@ void onPlcByte(uint8_t b) {
   for (int i = 0; i < 6; i++) sum = (uint8_t)(sum + win[i]);
   if (!isKnownHeader(win[0]) || sum != 0) return;
 
-  printf("[PLC] FRAME OK: %02X %02X %02X %02X %02X %02X\n", win[0], win[1], win[2],
-         win[3], win[4], win[5]);
-  if (win[0] == PLC::D5) {
-    printf("[PLC] MAIN D5 outdoor=%dC co2=%d\n", (int)win[1] - 20,
-           (int)win[2] * 100 + (int)win[3]);
-  } else if (win[0] == PLC::E5) {
-    printf("[PLC] MAIN E5 d1=%02X (control poll)\n", win[1]);
-  } else if (win[0] == PLC::D6) {
-    printf("[PLC] MAIN D6 (new header after B5?)\n");
-  } else if (win[0] == PLC::D7) {
-    printf("[PLC] MAIN D7 (new header after B5?)\n");
-  } else if (win[0] == PLC::E7) {
-    printf("[PLC] MAIN E7 (new header after B5?)\n");
+  if (kLogFrames) {
+    printf("[PLC] FRAME OK: %02X %02X %02X %02X %02X %02X\n", win[0], win[1], win[2],
+           win[3], win[4], win[5]);
+    if (win[0] == PLC::D5) {
+      printf("[PLC] MAIN D5 outdoor=%dC co2=%d\n", (int)win[1] - 20,
+             (int)win[2] * 100 + (int)win[3]);
+    } else if (win[0] == PLC::E5) {
+      printf("[PLC] MAIN E5 d1=%02X (control poll)\n", win[1]);
+    }
   }
   s_lastFrameUs = esp_timer_get_time();
   dispatchFrame(win);
@@ -255,6 +273,7 @@ void onPlcByte(uint8_t b) {
 // 2400 baud one byte (start+8+stop) is ~4167us - gaps that aren't roughly a
 // multiple of that point at missed/spurious edges rather than real framing.
 void logBurstTiming(const uint8_t *burst, const int64_t *gaps, size_t n) {
+  if (!kLogFrames) return;
   char line[640];
   int pos = snprintf(line, sizeof(line), "[PLC] burst len=%u:", (unsigned)n);
   for (size_t i = 0; i < n && pos < (int)sizeof(line) - 24; i++) {
@@ -297,8 +316,9 @@ void recordBurstHealth(bool decoded) {
 
   if (now - windowStartUs >= kWindowUs) {
     double pct = total > 0 ? (100.0 * ok / total) : 0.0;
-    printf("[PLC] health: %d/%d bursts decoded (%.1f%%) last %llds\n", ok, total, pct,
-           (long long)((now - windowStartUs) / 1000000));
+    printf("[PLC] health: %d/%d bursts decoded (%.1f%%) last %llds, late replies skipped %d\n", ok, total,
+           pct, (long long)((now - windowStartUs) / 1000000), s_lateSkipped);
+    s_lateSkipped = 0;
     total = 0;
     ok = 0;
     windowStartUs = now;
@@ -322,25 +342,29 @@ void poll() {
   static int64_t lastRealUs = 0;
   static int64_t burstStartUs = 0;
   static int64_t prevEndUs = 0;
-  constexpr int64_t kGapUs = 30 * 1000;
+  constexpr int64_t kGapUs = kBurstGapUs;
 
   auto dumpRaw = [&]() {
     if (n == 0) return;
     int64_t durUs = lastRealUs - burstStartUs;
     int64_t sinceUs = (prevEndUs == 0) ? 0 : (burstStartUs - prevEndUs);
-    printf("[PLC] interval=%lldms  frame=%lldms  ", (long long)(sinceUs / 1000),
-           (long long)(durUs / 1000));
+    if (kLogFrames) {
+      printf("[PLC] interval=%lldms  frame=%lldms  ", (long long)(sinceUs / 1000),
+             (long long)(durUs / 1000));
+    }
     flushBurst(burst, gaps, n);
     float burstDurationMs = (float)durUs / 1000.0f;
     bool gotPoll = s_pollPending;
     if (s_pollPending) {
-      replyTo(s_pollHeader, burstDurationMs);
+      replyTo(s_pollHeader, burstDurationMs, lastRealUs);
       s_pollPending = false;
     }
     recordBurstHealth(gotPoll);
-    printf("[DIAG] uart_fifo_bytes=%u burst_logged=%u (cumulative, diff=%d)\n",
-           (unsigned)plc_link::uartBytesReadCount(), (unsigned)s_burstBytesLogged,
-           (int)(plc_link::uartBytesReadCount() - s_burstBytesLogged));
+    if (kLogFrames) {
+      printf("[DIAG] uart_fifo_bytes=%u burst_logged=%u (cumulative, diff=%d)\n",
+             (unsigned)plc_link::uartBytesReadCount(), (unsigned)s_burstBytesLogged,
+             (int)(plc_link::uartBytesReadCount() - s_burstBytesLogged));
+    }
     prevEndUs = lastRealUs;
     n = 0;
   };

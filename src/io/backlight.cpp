@@ -13,14 +13,18 @@ ledc_channel_t s_channel = LEDC_CHANNEL_0;
 ledc_timer_t s_timer = LEDC_TIMER_0;
 bool s_on = false;
 // Low on purpose: PLC-derived +5V cannot feed a full MP3302 load.
-uint8_t s_brightnessPercent = 50;
+// 50% ramps bright then blanks the panel (rail sag). Keep this modest.
+uint8_t s_brightnessPercent = 28;
 
-constexpr uint32_t kRampMs = 600; // spreads power-up inrush out
+constexpr uint32_t kRampMs = 1200; // spreads power-up inrush out
 bool s_ramping = false;
 uint32_t s_rampStartMs = 0;
 
+bool s_dim = false;
+
 uint8_t dutyForBrightness() {
-  return (uint8_t)((uint16_t)s_brightnessPercent * 255 / 100);
+  const uint16_t d = (uint16_t)s_brightnessPercent * 255 / 100;
+  return (uint8_t)(s_dim ? (d / 4 ? d / 4 : 1) : d);
 }
 
 void writeDuty(uint8_t duty) {
@@ -55,7 +59,25 @@ void init(uint8_t pin, uint8_t ledc_channel) {
   set(true);
 }
 
+bool isOn() { return s_on; }
+
+bool isDim() { return s_on && s_dim; }
+
+void setDim(bool dim) {
+  s_dim = dim;
+  if (!s_on) {  // off -> come up dim (ramped like set(true))
+    if (!dim) return;
+    s_on = true;
+    s_ramping = true;
+    s_rampStartMs = millis();
+    writeDuty(0);
+    return;
+  }
+  if (!s_ramping) writeDuty(dutyForBrightness());
+}
+
 void set(bool on) {
+  s_dim = false;
   s_on = on;
   if (!on) {
     s_ramping = false;

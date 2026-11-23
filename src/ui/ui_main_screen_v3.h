@@ -34,7 +34,7 @@ void set_aqi(int aqi, int level);
 // Ring centre readout. temp_c <= -99 or humidity_pct < 0 shows "--".
 void set_indoor(float temp_c, int humidity_pct);
 
-// Mode button: the current mode name (e.g. "환기모드", "양압 모드 +8%"), lit while
+// Mode button: the current mode name (e.g. "전열 모드", "양압 모드 +8%"), lit while
 // running. detail = optional small second line (pressure modes: both airflows
 // and "CO₂ 부스트"), "" = none.
 void set_mode(const char *mode_text, bool running, const char *detail);
@@ -53,5 +53,12 @@ void set_reservation(int type, int minutes);
 // Bottom cards (same items and units as the A/B bottom bar); any value < 0
 // shows "--". The Temp card follows set_indoor().
 void set_sensors(int pm25, int pm10, int co2, int tvoc_ppb, int co_ppm);
+
+// Small heater icon in the top bar while heater use is on: bright while the
+// heater is actually running, dimmed while it is only set.
+void set_heater(bool on, bool running);
+
+// Lock icon under the 급기 / 배기 labels while the ERV is locked (잠금).
+void set_lock(bool locked);
 
 } // namespace ui_main_screen_v3

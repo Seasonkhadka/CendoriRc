@@ -113,6 +113,11 @@ public:
 	 * @brief 현재 상태 복사본
 	 */
 	RcDto getState();
+	// 가동/정지 예약 남은 분 (화면 카운트다운용). 예약이 없으면 -1.
+	int reserveLeftMin();
+	// 예약 때문에 화면을 켜야 하면 1, 꺼야 하면 2, 어둡게 3 (한 번만 반환), 아니면 0.
+	// 가동예약 설정 → 어둡게, 가동예약 실행 → 켬, 정지예약 실행 → 끔.
+	int takeScreenRequest();
 
 	/**
 	 * @brief 룸콘 자체 센서 최신값 복사본 (RS-485 응답용)
@@ -135,10 +140,18 @@ public:
 	bool buildReply(uint8_t header, uint8_t out[6]);
 
 private:
-	enum ReserveState { RESV_NONE = 0, RESV_ARMED, RESV_READY };
-	enum VspPending {
-		VSP_PEND_EXHAUST = 0x01, VSP_PEND_SUPPLY = 0x02,
-		VSP_PEND_BP_EXHAUST = 0x04, VSP_PEND_BP_SUPPLY = 0x08
+	enum ReserveState { RESV_NONE = 0, RESV_ARMED };	// ARMED: 모드 B5 를 보낸 뒤 시간 프레임 큐에 넣기
+	// 사용자 명령 프레임 (D5 응답 자리에 보냄). 큐 순서 = 사용자가 한 순서.
+	enum TxCmd {
+		TX_CTRL = 0,		// B5 + 제어 FLAG (전원, 모드, 풍량, 잠금 ...)
+		TX_VSP_EXH,			// C5 전열 배기
+		TX_VSP_SUP,			// C5 전열 급기
+		TX_VSP_BP_EXH,		// C5 바이패스 배기
+		TX_VSP_BP_SUP,		// C5 바이패스 급기
+		TX_RESV,			// B5 예약 시간
+		TX_FILTER,			// B5 필터
+		TX_FUNC,			// B5 Function (급기/배기 단독, 취침 ...)
+		TX_CMD_COUNT
 	};
 
 	RcController();
@@ -147,11 +160,20 @@ private:
 	bool lockedOut(bool unlocking) const;
 	void markLocalChange();
 	bool setVsp(bool bypass, const std::string* volts);
-	bool evaluateAuto();		// 자동 모드 결과 갱신, 바뀌면 true
+	// 명령을 큐 끝에 넣음 (이미 있으면 자리 유지 - 보낼 때 최신 값으로 만듦)
+	void queueTx(uint8_t cmd);
+	void dropTx(uint8_t cmd);	// 큐에서 뺌 (예약 취소 등)
+	void queueVspSet(bool bypass);	// 그 세트의 배기 + 급기 C5
 	bool evaluatePressureBoost();	// 양압/음압 CO2 부스트 갱신, 바뀌면 true
 	void syncPressureVsp(bool force);	// MAIN 전열 VSP 표: 양압/음압 표 <-> 원래 표 (C5 대기)
 
 	void countFilterTime();				// UI 태스크: RC 자체 필터 사용시간 (분)
+	// 가동/정지 예약: RC 가 직접 분 단위로 카운트 (프로토콜 시간 단위는 1시간이라
+	// 10분 예약을 MAIN 이 정확히 지킬 수 없음). 남은 분은 NVS 에 저장 (정전 대비).
+	void armReserve(uint16_t minutes);	// mutex 잡은 상태
+	void tickReserve();					// UI 태스크
+	void saveReserveLeft(uint16_t minutes);
+	uint16_t loadReserveLeft();
 	void saveFilterMinutes(uint32_t minutes);
 	uint32_t loadFilterMinutes();
 
@@ -165,14 +187,10 @@ private:
 	RC::SensorCache m_sensor;
 	DataCallback m_callback;
 
-	bool m_ctrlPending;		// 다음 B5 에 제어 FLAG
-	bool m_funcPending;		// B5 Data2 = 8 대기
-	bool m_filterPending;		// B5 Data2 = 5 대기
-	bool m_autoValid;			// 자동 결과 계산됨 (자동 진입 시 false -> 즉시 계산)
-	uint32_t m_autoChangedMs;	// 마지막 자동 결과 변경 시각
+	uint8_t m_txq[TX_CMD_COUNT];	// 보낼 명령 (TxCmd), 앞에서부터 하나씩 - 같은 명령은 한 번만
+	uint8_t m_txqLen = 0;
 	uint8_t m_resvState;		// ReserveState
 	uint8_t m_resvSel;			// B5_RUN_RSV_TM / B5_STOP_RSV_TM
-	uint8_t m_vspPending;		// VspPending 비트
 	uint8_t m_vspSkew;			// MAIN 에 양압/음압 표가 있는 VSP 세트: 0 없음, 1 전열, 2 바이패스 (NVS 저장, 정전 후 복구용)
 	uint32_t m_co2HighMs;		// CO2 > 부스트 기준 시작 시각 (0: 아님)
 	uint32_t m_co2LowMs;		// CO2 < 해제 기준 시작 시각 (0: 아님)
@@ -181,6 +199,13 @@ private:
 
 	std::atomic<bool> m_refreshPending;
 	bool m_linkLost;
+
+	bool m_resvActive = false;		// RC 예약 카운트 중
+	bool m_resvStart = false;		// true 가동예약 / false 정지예약
+	uint8_t m_resvFired = 0;		// takeScreenRequest 용: 1 켬 / 2 끔 / 3 어둡게
+	uint16_t m_resvMin = 0;			// 사용자가 고른 예약 시간 (분, 화면 표시용)
+	uint32_t m_resvDueMs = 0;		// 예약 실행 시각 (millis)
+	uint16_t m_resvSavedMin = 0;	// NVS 에 마지막으로 저장한 남은 분
 
 	uint32_t m_filterTickMs;	// countFilterTime 마지막 호출 시각
 	uint32_t m_filterRunMs;		// 아직 1분이 안 된 사용시간 (ms)

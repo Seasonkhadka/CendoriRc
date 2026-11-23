@@ -4,6 +4,7 @@
 #include "ui_icons.h"
 #include "fonts/ui_fonts.h"
 #include "ui_lang.h"
+#include "ui_format.h"
 
 #include <stdio.h>
 
@@ -26,6 +27,7 @@ constexpr int kMaxInstances = 3;  // dash A, dash B, dash A AC split
 
 lv_obj_t *s_wifi_label[kMaxInstances] = {};
 lv_obj_t *s_wifi_icon[kMaxInstances] = {};
+lv_obj_t *s_heater_icon[kMaxInstances] = {};  // shown while heater use is on
 lv_obj_t *s_weather_label[kMaxInstances] = {};
 lv_obj_t *s_time_label[kMaxInstances] = {};
 lv_obj_t *s_filter_label[kMaxInstances] = {};
@@ -93,6 +95,18 @@ lv_obj_t *build_stat_card(lv_obj_t *parent, lv_obj_t *(*icon_fn)(lv_obj_t *, lv_
   return card;
 }
 
+// Temp / Hum card: "24.5" with a small raised "°C", "48%" below it.
+void build_temp_card(lv_obj_t *parent, lv_obj_t **out_temp, lv_obj_t **out_hum) {
+  lv_obj_t *card = build_stat_card(parent, ui_icons::thermo, "Temp / Hum:", "", nullptr, nullptr, nullptr, true);
+  lv_obj_t *values = lv_obj_get_child(card, 1);
+  lv_obj_clean(values);
+  lv_obj_t *tRow = make_row(values, LV_SIZE_CONTENT, LV_SIZE_CONTENT, 1);
+  lv_obj_set_flex_align(tRow, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
+  *out_temp = make_label(tRow, "--", &ui_font_sm, TEXT_PRIMARY);
+  make_label(tRow, "°C", &ui_font_tiny, TEXT_PRIMARY);  // on the top of the value
+  *out_hum = make_label(values, "--", &ui_font_sm, TEXT_PRIMARY);
+}
+
 } // namespace
 
 void reset() {
@@ -119,6 +133,8 @@ lv_obj_t *build_top_bar(lv_obj_t *parent) {
   lv_obj_t *g1 = make_row(bar, LV_SIZE_CONTENT, LV_PCT(100), 6);
   s_wifi_icon[idx] = ui_icons::wifi(g1, 20, c(TEXT_PRIMARY));
   s_wifi_label[idx] = make_label(g1, tr("미연결", "Not connected"), &ui_font_sm, TEXT_SECONDARY);
+  s_heater_icon[idx] = ui_icons::thermo(g1, 20, c(HEATER_ON));
+  lv_obj_add_flag(s_heater_icon[idx], LV_OBJ_FLAG_HIDDEN);
 
   // Weather
   lv_obj_t *g2 = make_row(bar, LV_SIZE_CONTENT, LV_PCT(100), 6);
@@ -144,15 +160,21 @@ lv_obj_t *build_bottom_bar(lv_obj_t *parent) {
   build_stat_card(bar, ui_icons::cloud, "CO₂:", "--", "ppm", &s_co2_val[idx]);
   build_stat_card(bar, nullptr, "TVOC:", "--", "ppb", &s_tvoc_val[idx]);
   build_stat_card(bar, ui_icons::gasring, "CO:", "--", "ppm", &s_co_val[idx]);
-  build_stat_card(bar, ui_icons::thermo, "Temp:", "--", "--", &s_temp_val[idx], &s_hum_val[idx], true);
+  build_temp_card(bar, &s_temp_val[idx], &s_hum_val[idx]);
 
   return bar;
 }
 
-// ---------------------------------------------------------------------
-// Live-data setters. Not wired to anything yet - hook these up once the
-// corresponding sensor / RTC / network IO is defined.
-// ---------------------------------------------------------------------
+// ---- live-data setters (main.cpp) ----
+
+void set_heater(bool on, bool running) {
+  for (int i = 0; i < s_topBarCount; i++) {
+    if (!s_heater_icon[i]) continue;
+    if (on || running) lv_obj_clear_flag(s_heater_icon[i], LV_OBJ_FLAG_HIDDEN);
+    else lv_obj_add_flag(s_heater_icon[i], LV_OBJ_FLAG_HIDDEN);
+    lv_obj_set_style_opa(s_heater_icon[i], running ? LV_OPA_COVER : LV_OPA_40, 0);
+  }
+}
 
 void set_wifi_connected(bool connected) {
   for (int i = 0; i < s_topBarCount; i++) {
@@ -173,11 +195,8 @@ void set_weather(const char *summary, float outdoor_c) {
 }
 
 void set_time(int year, int month, int day, int hour24, int minute) {
-  const char *ampm = (hour24 < 12) ? "AM" : "PM";
-  int hour12 = hour24 % 12;
-  if (hour12 == 0) hour12 = 12;
   char buf[32];
-  snprintf(buf, sizeof(buf), "%04d/%02d/%02d %s %02d:%02d", year, month, day, ampm, hour12, minute);
+  ui_format::datetime(buf, sizeof(buf), year, month, day, hour24, minute);
   for (int i = 0; i < s_topBarCount; i++) {
     if (s_time_label[i]) lv_label_set_text(s_time_label[i], buf);
   }
@@ -235,7 +254,7 @@ void set_co(int ppm) {
 
 void set_temp_humidity(float temp_c, int humidity_pct) {
   char tbuf[12];
-  snprintf(tbuf, sizeof(tbuf), "%.1f°C", temp_c);
+  snprintf(tbuf, sizeof(tbuf), "%.1f", temp_c);  // "°C" is its own raised label
   char hbuf[8];
   snprintf(hbuf, sizeof(hbuf), "%d%%", humidity_pct);
   for (int i = 0; i < s_bottomBarCount; i++) {

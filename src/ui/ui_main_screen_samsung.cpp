@@ -9,12 +9,14 @@
 #include <string>
 
 #include "aim/AcController.h"
+#include "rc/RcCaps.h"
 #include "fonts/ui_fonts.h"
 #include "rc/RcController.h"
 #include "rc/RcDto.h"
 #include "ui_dashboard_chrome.h"
 #include "ui_icons.h"
 #include "ui_lang.h"
+#include "ui_format.h"
 #include "ui_theme.h"
 #include "ui_widgets.h"
 #include "ui_ac_text.h"
@@ -44,8 +46,6 @@ const char *const kLvlEn[4] = {"Off", "Low", "Mid", "High"};
 constexpr int kVentModes = 4;
 const RC::UiMode kVentMode[kVentModes] = {RC::UI_VENTILATION, RC::UI_BYPASS, RC::UI_CLEAN, RC::UI_AUTO};
 const char *const kVentCmd[kVentModes] = {"ventilation", "bypass", "clean", "auto"};
-const char *const kVentKo[kVentModes] = {"전열교환", "바이패스", "청정", "자동"};
-const char *const kVentEn[kVentModes] = {"HEAT RECOVERY", "BYPASS", "CLEAN", "AUTO"};
 
 constexpr uint32_t kOkLongMs = 2000;
 constexpr uint32_t kMsgMs = 2500;
@@ -296,8 +296,9 @@ void render_vent() {
   char buf[48];
 
   if (edit && s_eVMode >= 0) {
-    if (ui_lang::en()) snprintf(buf, sizeof(buf), "%s", kVentEn[s_eVMode]);
-    else snprintf(buf, sizeof(buf), "%s (%s)", kVentKo[s_eVMode], kVentEn[s_eVMode]);
+    const int vm = kVentMode[s_eVMode];
+    if (ui_lang::en()) snprintf(buf, sizeof(buf), "%s", ui_format::mode_en(vm));
+    else snprintf(buf, sizeof(buf), "%s (%s)", ui_format::mode_ko(vm), ui_format::mode_en(vm));
     lv_label_set_text(s_vBadge, buf);
   } else {
     lv_label_set_text(s_vBadge, v.known ? v.badge : "--");
@@ -382,14 +383,14 @@ void render_popup() {
     lv_label_set_text(s_popCode, buf);
     show(s_popCode, true);
     lv_label_set_text(s_popBody, tr("삼성 서비스센터에 에러 코드를 알려 주세요", "Tell the Samsung service center this code"));
-    lv_label_set_text(s_popFoot, tr("OK 확인 · 환기는 계속 운전합니다", "OK close · ventilation keeps running"));
+    lv_label_set_text(s_popFoot, tr("OK 확인 · 환기는 계속 운전합니다", "OK Close · Ventilation keeps running"));
   } else {
     lv_label_set_text(s_popTitle, tr("에어컨과 연결이 끊겼습니다", "Lost connection to the air conditioner"));
     show(s_popCode, false);
     lv_label_set_text(s_popBody, tr("냉난방 칸은 마지막 상태를 회색으로 표시합니다\n통신이 돌아오면 자동으로 다시 연결합니다",
                                     "The A/C card shows the last state in grey\nIt reconnects by itself when the link is back"));
     lv_label_set_text(s_popFoot, tr("OK 확인 · Engineer Mode > 삼성 연동에서 점검",
-                                    "OK close · check in Engineer Mode > Samsung link"));
+                                    "OK Close · Check in Engineer Mode > Samsung link"));
   }
 }
 
@@ -661,7 +662,13 @@ void change_value(int dir) {
       s_eFan = (s_eFan + AIM_FAN_STEPS + dir) % AIM_FAN_STEPS;
     }
   } else if (s_item == 0) {
-    s_eVMode = s_eVMode < 0 ? 0 : (s_eVMode + kVentModes + dir) % kVentModes;
+    // Modes this unit does not have (기기 설정 > 기능 설정) are skipped.
+    int m = s_eVMode < 0 ? 0 : s_eVMode;
+    for (int i = 0; i < kVentModes; i++) {
+      m = (m + kVentModes + dir) % kVentModes;
+      if (rc_caps::modeAllowed(kVentMode[m])) break;
+    }
+    s_eVMode = m;
   } else {
     s_eVol += dir;
     if (s_eVol < 1) s_eVol = 1;
@@ -754,7 +761,7 @@ lv_obj_t *create(lv_obj_t *parent) {
   lv_obj_add_event_cb(root, on_delete, LV_EVENT_DELETE, nullptr);
 
   // Shared top bar; its Wi-Fi text is replaced by the combined run status
-  // ("냉방 24.0°C · 전열교환", slide 5). Only this copy.
+  // ("냉방 24.0°C · 전열 모드", slide 5). Only this copy.
   lv_obj_t *bar = ui_dashboard_chrome::build_top_bar(root);
   lv_obj_t *g1 = lv_obj_get_child(bar, 0);
   if (g1 && lv_obj_get_child_cnt(g1) >= 2) {

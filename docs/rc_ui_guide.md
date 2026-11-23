@@ -100,7 +100,7 @@ the clock is behind by the time between build and boot.
 |---|---|
 | 정지 (OFF) | Power Off |
 | 자동 청정 (AUTO CLEAN) | Auto mode running in clean |
-| 전열교환 (HEAT RECOVERY) | 전열 mode |
+| 전열 모드 (VENTILATION) | 전열 mode |
 | 바이패스 (BYPASS) | 바이패스 mode |
 | 청정 (CLEAN) | 청정 mode |
 | 자동 (AUTO) | 자동 mode |
@@ -310,7 +310,7 @@ Back leaves the panel.
 1. OK on 스마트폰 간편 연결. The RC starts its own Wi-Fi network
    `CENDORI-RC-xxxx` (password `cendorixxxx`, xxxx = end of the MAC address)
    and shows a QR code with the network name and password.
-2. Scan the QR code with the phone camera; the phone joins that network and a
+2. Scan the QR code with your phone camera; the phone joins that network and a
    setup page opens (if not, browse to `192.168.4.1`).
 3. On the page, pick the home Wi-Fi (or type a hidden network name), enter the
    password and press 연결 (Connect).

@@ -11,6 +11,7 @@
 #include "port/co_adc.h"
 #include "port/esp_time.h"
 #include "port/i2c_bus.h"
+#include "sched/WeeklySchedule.h"
 
 namespace sensors {
 
@@ -74,18 +75,11 @@ bool writeCmd16(uint8_t addr, uint16_t cmd) {
   return i2c_bus::writeBytes(addr, buf, 2);
 }
 
-int readBytes(uint8_t addr, uint8_t *buf, int n) {
-  return i2c_bus::readBytes(addr, buf, n);
-}
-
 uint8_t bcd2dec(uint8_t v) { return (uint8_t)((v >> 4) * 10 + (v & 0x0F)); }
 uint8_t dec2bcd(int v) { return (uint8_t)(((v / 10) << 4) | (v % 10)); }
 
-// Boot-time diagnostic: lists every address that ACKs on the shared bus,
-// so wiring/power problems show up immediately instead of looking like a
-// protocol bug. Expected: 0x24 (touch IC), 0x44 (SHT40), 0x59 (SGP40),
-// 0x62 (SCD40 per datasheet), 0x6F (RTC). 0x28 (PM2012) only shows up once pin 8/P has
-// been grounded - see kPm2012HardwareReady below.
+// Boot log of every address that ACKs. Expected: 0x24 touch IC, 0x28 PM2012,
+// 0x44 SHT40, 0x59 SGP40, 0x62 SCD40, 0x6F RTC.
 void scanBus() {
   printf("[I2C] scan GPIO40/41:");
   int n = 0;
@@ -145,7 +139,7 @@ bool readSHT40() {
   delay(10); // datasheet: <=8.3ms, +margin
 
   uint8_t buf[6];
-  int got = readBytes(kAddrSHT40, buf, 6);
+  int got = i2c_bus::readBytes(kAddrSHT40, buf, 6);
   if (got != 6) return false;
   if (sensirionCrc8(buf, 2) != buf[2] || sensirionCrc8(buf + 3, 2) != buf[5]) {
     return false;
@@ -202,7 +196,7 @@ bool readSGP40() {
   delay(30); // datasheet: <=30ms
 
   uint8_t buf[3];
-  int got = readBytes(kAddrSGP40, buf, 3);
+  int got = i2c_bus::readBytes(kAddrSGP40, buf, 3);
   if (got != 3) return false;
   if (sensirionCrc8(buf, 2) != buf[2]) return false;
 
@@ -233,7 +227,7 @@ bool detectScd40() {
     if (!writeCmd16(addr, 0x3682)) continue;
     delay(2);
     uint8_t b[9];
-    if (readBytes(addr, b, 9) != 9) continue;
+    if (i2c_bus::readBytes(addr, b, 9) != 9) continue;
     if (sensirionCrc8(b, 2) != b[2] || sensirionCrc8(b + 3, 2) != b[5] ||
         sensirionCrc8(b + 6, 2) != b[8]) {
       printf("[SEN] SCD4x probe 0x%02X: ACK but bad CRC (not an SCD4x?)\n", addr);
@@ -269,7 +263,7 @@ bool readSCD40() {
   }
   delay(1);
   uint8_t ready[3];
-  if (readBytes(kAddrSCD40, ready, 3) != 3) {
+  if (i2c_bus::readBytes(kAddrSCD40, ready, 3) != 3) {
     logScd40Fail("ready read NACK");
     return false;
   }
@@ -291,7 +285,7 @@ bool readSCD40() {
   delay(1);
 
   uint8_t buf[9];
-  int got = readBytes(kAddrSCD40, buf, 9);
+  int got = i2c_bus::readBytes(kAddrSCD40, buf, 9);
   if (got != 9) {
     logScd40Fail("data read NACK");
     return false;
@@ -357,14 +351,6 @@ struct DateTime {
   int year, month, day, hour, minute, second;
 };
 
-// 1 = Monday ... 7 = Sunday (Sakamoto).
-int weekday(int y, int m, int d) {
-  static const int kOffset[] = {0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4};
-  if (m < 3) y--;
-  int w = (y + y / 4 - y / 100 + y / 400 + kOffset[m - 1] + d) % 7; // 0 = Sunday
-  return w == 0 ? 7 : w;
-}
-
 // MCP7940: stop the oscillator, write time/date in 24-hour mode with the
 // battery backup enabled (VBATEN), then start it again.
 bool rtcWrite(const DateTime &t) {
@@ -378,7 +364,7 @@ bool rtcWrite(const DateTime &t) {
   uint8_t regs[7] = {0x01,
                      dec2bcd(t.minute),
                      dec2bcd(t.hour),
-                     (uint8_t)(0x08 | weekday(t.year, t.month, t.day)),
+                     (uint8_t)(0x08 | (sched::weekday(t.year, t.month, t.day) + 1)),
                      dec2bcd(t.day),
                      dec2bcd(t.month),
                      dec2bcd(t.year % 100)};
@@ -419,36 +405,11 @@ bool readCO() {
   return true;
 }
 
-// ---- PM2012 (PM1.0/PM2.5/PM10 dust) -------------------------------------
-// Confirmed via the Cubic PM2012 datasheet S3.2 "Read Data Command": the
-// I2C read is just 32 raw bytes from 0x28, no command byte first. Frame
-// layout, byte offsets and the checksum below are taken directly from
-// that section (the UART-mode checksum is a different algorithm - a
-// 256-sum complement - and must never be used here; this is the XOR one).
-//
-//   b[0]      header, always 0x16
-//   b[1]      frame length, always 32
-//   b[2]      status: 0x02 = measuring (normal in continuous mode), 0x80 =
-//             data stable (only reached once PM1.0 < 5 ug/m3 and the laser
-//             pauses) - both are valid readings; 0x01 closed / 0x07 alarm
-//             are not.
-//   b[7..8]   PM1.0  ug/m3, big-endian
-//   b[9..10]  PM2.5  ug/m3, big-endian
-//   b[11..12] PM10   ug/m3, big-endian
-//   b[31]     check code = b[0] ^ b[1] ^ ... ^ b[30]
-//
-// kPm2012HardwareReady is false by default: the module currently defaults
-// to UART mode (pin 8 / P left floating), and in that mode its UART RX
-// sits on the same wire as I2C SDA, so touching 0x28 risks colliding with
-// the other sensors on the bus. Flip this to true only once pin 8 has
-// been bodge-wired to GND to force I2C mode (leave pin 10 / SET floating -
-// that one's sleep/wake, a different pin with a different purpose).
-constexpr bool kPm2012HardwareReady = true; // 0x28 now ACKs a real I2C scan - see sensors.h
 constexpr uint8_t kAddrPM2012 = 0x28;
 
 bool readPM2012() {
   uint8_t b[32];
-  if (readBytes(kAddrPM2012, b, 32) != 32) return false;
+  if (i2c_bus::readBytes(kAddrPM2012, b, 32) != 32) return false;
   if (b[0] != 0x16 || b[1] != 32) return false; // header / frame length
 
   uint8_t chk = 0;
@@ -543,7 +504,7 @@ bool poll() {
       }
       break;
     case Step::Pm2012:
-      if (kPm2012HardwareReady && now - s_lastPm2012 >= kIntervalPm2012) {
+      if (now - s_lastPm2012 >= kIntervalPm2012) {
         s_lastPm2012 = now;
         changed = readPM2012();
       }

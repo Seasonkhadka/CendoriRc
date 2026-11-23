@@ -84,7 +84,7 @@ void pressureBoost(uint16_t& supply, uint16_t& exhaust, uint16_t ratedM3h) {
 uint8_t airflowToVsp(uint16_t m3h) {
 	const int32_t span = RC_FAN_VSP_AT_RATED - RC_FAN_VSP_AT_ZERO;
 	int32_t u = RC_FAN_VSP_AT_ZERO + ((int32_t)m3h * span + RC_FAN_RATED_M3H / 2) / RC_FAN_RATED_M3H;
-	if( u <= VSP_MIN ) u = VSP_MIN + 1;
+	if( u < VSP_LEVEL_MIN[0] ) u = VSP_LEVEL_MIN[0];	// below this the fan does not turn
 	if( u >= VSP_MAX ) u = VSP_MAX - 1;
 	return (uint8_t)u;
 }

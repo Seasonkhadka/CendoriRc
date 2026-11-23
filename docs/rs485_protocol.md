@@ -28,7 +28,7 @@ PLC reply, exactly like changes made on the RC screen.
 | DB | BB | CO (0 until calibrated), TVOC, PM1.0, differential pressure 0 | RC sensors |
 | DC | BC | RC CO (0 until calibrated) | RC sensors |
 | D9 | B9 | Fan RPM - all 0 (not available) | - |
-| C5 / C6 | A5 | VSP Fan1 (supply) L/M/H, Fan2 (exhaust) L/M/H, heat-recovery set | `RcDto` |
+| C5 / C6 | A5 | VSP Fan1 (supply) L/M/H, Fan2 (exhaust) L/M/H, ventilation (전열) set | `RcDto` |
 
 ### Control requests (`RS485_ALLOW_CONTROL` = 1)
 
@@ -36,7 +36,7 @@ They go through `RcController`, so the RC screen rules apply (LOCK, power off,
 auto, sleep).
 
 - **E5 D0** (0xFE = no change): unlock first; mode 0 = power off, 1 = run
-  (+ AUTO / BYPASS bits select the mode column; neither = heat recovery;
+  (+ AUTO / BYPASS bits select the mode column; neither = ventilation (전열);
   clean / AI are kept), fan 1–3; 2 / 3 = start / stop reservation using D3 / D4
   hours (1–24); 5 = filter time reset (same as 필터 초기화 on the RC); 4 =
   element reset (ignored); lock last.

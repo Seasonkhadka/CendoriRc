@@ -22,6 +22,7 @@ constexpr uint32_t TEXT_DIM       = 0x93A0B5;
 
 // Accents
 constexpr uint32_t ACCENT_CYAN     = 0x7DEEFA;
+constexpr uint32_t HEATER_ON       = 0xFF9440; // top-bar heater icon
 constexpr uint32_t ACCENT_CYAN_DIM = 0x3D8A9A;
 constexpr uint32_t GOOD            = 0x6EE7A8;
 constexpr uint32_t WARN            = 0xFCD34D;
@@ -35,7 +36,7 @@ constexpr uint32_t AQI_BAD      = 0xFF9440; // 나쁨 - orange
 constexpr uint32_t AQI_VERY_BAD = 0xFF6B6B; // 매우 나쁨 - red
 constexpr uint32_t AQI_NONE     = 0xA8B4C4; // no reading - gray
 
-// "전열교환" badge pill
+// mode badge pill
 constexpr uint32_t BADGE_BG     = 0x1E4A5C;
 constexpr uint32_t BADGE_BORDER = 0x5AB0C8;
 constexpr uint32_t BADGE_TEXT   = 0xD4F6FF;

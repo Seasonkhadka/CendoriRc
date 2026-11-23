@@ -31,4 +31,16 @@ void set_fan_vsp(int supply_units, int exhaust_units);
 // One card, so its live values keep updating wherever it is shown.
 void dock_trend_card(lv_obj_t *row, lv_coord_t width = 0);
 
+// Timer row: type 0 none (hidden), 1 start (가동예약), 2 stop (정지예약);
+// minutes = the time picked on 예약 설정 > 타이머.
+void set_reservation(int type, int minutes);
+
+// 24 h AQI trend: values oldest first, the last one now, -1 = no reading
+// (right-aligned to the graph's 49 points). now_min_of_day labels the x axis
+// with clock times; -1 (no clock) labels it -24h ... Now.
+void set_trend(const int values[], int count, int now_min_of_day);
+
+// Lock icon under the 급기 / 배기 labels while the ERV is locked (잠금).
+void set_lock(bool locked);
+
 } // namespace ui_main_screen_v2

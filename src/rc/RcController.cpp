@@ -1,4 +1,5 @@
 #include "RcController.h"
+#include "RcCaps.h"
 
 #include <cmath>
 #include <cstdlib>
@@ -9,7 +10,6 @@
 #include "port/nvs_util.h"
 #include "PlcService.h"
 #include "port/esp_time.h"
-#include "RcAuto.h"
 #include "RcConfig.h"
 
 namespace {
@@ -145,14 +145,8 @@ RcController& RcController::instance() {
 
 RcController::RcController()
 	: m_mutex(xSemaphoreCreateMutex()),
-	  m_ctrlPending(false),
-	  m_funcPending(false),
-	  m_filterPending(false),
-	  m_autoValid(false),
-	  m_autoChangedMs(0),
 	  m_resvState(RESV_NONE),
 	  m_resvSel(PLC::B5_RUN_RSV_TM),
-	  m_vspPending(0),
 	  m_vspSkew(SKEW_NONE),
 	  m_co2HighMs(0),
 	  m_co2LowMs(0),
@@ -188,6 +182,16 @@ void RcController::init() {
 		// 남아 있으면 원래 표를 보냄
 		if( m_dto.pressureActive() || m_vspSkew != SKEW_NONE ) syncPressureVsp(true);
 	}
+	if( loaded.mode == RC::START_RESERVE || loaded.mode == RC::STOP_RESERVE ) {
+		const uint16_t full = loaded.mode == RC::START_RESERVE ? loaded.startMin : loaded.stopMin;
+		const uint16_t saved = (err == ESP_OK) ? loadReserveLeft() : 0;
+		const uint16_t left = (saved > 0 && saved <= full) ? saved : full;
+		{
+			Guard g(m_mutex);
+			armReserve(left);
+		}
+		LOGI("Resume %s timer: %u min left", loaded.mode == RC::START_RESERVE ? "start" : "stop", (unsigned)left);
+	}
 	if( loaded.pressureActive() ) {
 		const RC::PressureSetup* p = loaded.pressureSetup(loaded.pressure);
 		LOGI("Resume %s%s mode: supply %u exhaust %u m3/h", loaded.bypass ? "bypass " : "",
@@ -205,8 +209,26 @@ bool RcController::lockedOut(bool unlocking) const {
 	return m_dto.ahuLock && !unlocking;
 }
 
+void RcController::queueTx(uint8_t cmd) {
+	for( uint8_t i = 0 ; i < m_txqLen ; i++ )
+		if( m_txq[i] == cmd ) return;
+	if( m_txqLen < TX_CMD_COUNT ) m_txq[m_txqLen++] = cmd;
+}
+
+void RcController::dropTx(uint8_t cmd) {
+	uint8_t n = 0;
+	for( uint8_t i = 0 ; i < m_txqLen ; i++ )
+		if( m_txq[i] != cmd ) m_txq[n++] = m_txq[i];
+	m_txqLen = n;
+}
+
+void RcController::queueVspSet(bool bypass) {
+	queueTx(bypass ? TX_VSP_BP_EXH : TX_VSP_EXH);
+	queueTx(bypass ? TX_VSP_BP_SUP : TX_VSP_SUP);
+}
+
 void RcController::markLocalChange() {
-	m_ctrlPending = RC_CTRL_FLAG_ON_LOCAL_CHANGE;
+	if( RC_CTRL_FLAG_ON_LOCAL_CHANGE ) queueTx(TX_CTRL);
 	m_nvsDirty = true;
 	m_lastChangeMs = millis();
 }
@@ -224,6 +246,7 @@ bool RcController::setPowerState(bool powerOn) {
 			m_dto.mode = RC::STOP;	// 풍량은 다음 가동을 위해 유지
 		}
 		m_resvState = RESV_NONE;
+		dropTx(TX_RESV);
 		markLocalChange();
 	}
 	notifyUi();
@@ -252,6 +275,10 @@ bool RcController::setModeState(const std::string& mode) {
 			LOGW("Mode change ignored: power off");
 			return false;
 		}
+		if( !rc_caps::modeAllowed(m) ) {	// 기기 설정 > 기능 설정: 이 기기에 없는 모드
+			LOGW("Mode change ignored: %s not on this unit", mode.c_str());
+			return false;
+		}
 		if( m == RC::UI_POSITIVE || m == RC::UI_NEGATIVE || m == RC::UI_BP_POSITIVE || m == RC::UI_BP_NEGATIVE ) {
 			const bool pos = (m == RC::UI_POSITIVE || m == RC::UI_BP_POSITIVE);
 			const RC::PressureSetup* p = m_dto.pressureSetup(pos ? RC::PRESS_POSITIVE : RC::PRESS_NEGATIVE);
@@ -262,9 +289,8 @@ bool RcController::setModeState(const std::string& mode) {
 		}
 		const bool exh = m_dto.exhaust, sup = m_dto.supply;
 		m_dto.applyUiMode(m);	// 모드 비트만 변경, 풍량/전원/잠금/히터 유지
-		if( (exh != m_dto.exhaust || sup != m_dto.supply) && RC_SEND_FUNCTION_FRAME ) m_funcPending = true;
+		if( (exh != m_dto.exhaust || sup != m_dto.supply) && RC_SEND_FUNCTION_FRAME ) queueTx(TX_FUNC);
 		markLocalChange();
-		evaluateAuto();
 		syncPressureVsp(true);	// 양압/음압 표 전송, 또는 다른 모드면 원래 표로 복귀
 	}
 	notifyUi();
@@ -311,9 +337,8 @@ bool RcController::applyPressureSetup(uint8_t kind, uint8_t room, uint8_t count,
 			const bool pos = kind == RC::PRESS_POSITIVE;
 			m_dto.applyUiMode(bypassPath ? (pos ? RC::UI_BP_POSITIVE : RC::UI_BP_NEGATIVE)
 										: (pos ? RC::UI_POSITIVE : RC::UI_NEGATIVE));
-			if( (exh != m_dto.exhaust || sup != m_dto.supply) && RC_SEND_FUNCTION_FRAME ) m_funcPending = true;
+			if( (exh != m_dto.exhaust || sup != m_dto.supply) && RC_SEND_FUNCTION_FRAME ) queueTx(TX_FUNC);
 			markLocalChange();
-			evaluateAuto();
 			started = true;
 		}
 		syncPressureVsp(true);	// 이미 그 모드로 운전 중이면 새 설정점 전송
@@ -352,8 +377,8 @@ void RcController::syncPressureVsp(bool force) {
 		// 원래 표로 되돌릴 세트 + 양압/음압 표를 보낼 세트
 		const uint8_t sets[2] = { m_vspSkew, want };
 		for( uint8_t set : sets ) {
-			if( set == SKEW_HEAT ) m_vspPending |= VSP_PEND_EXHAUST | VSP_PEND_SUPPLY;
-			if( set == SKEW_BYPASS ) m_vspPending |= VSP_PEND_BP_EXHAUST | VSP_PEND_BP_SUPPLY;
+			if( set == SKEW_HEAT ) queueVspSet(false);
+			if( set == SKEW_BYPASS ) queueVspSet(true);
 		}
 	}
 	if( want != m_vspSkew ) {
@@ -372,7 +397,7 @@ bool RcController::evaluatePressureBoost() {
 		m_co2LowMs = 0;
 		if( m_dto.pressBoost ) {
 			m_dto.pressBoost = false;
-			m_ctrlPending = RC_CTRL_FLAG_ON_LOCAL_CHANGE;
+			if( RC_CTRL_FLAG_ON_LOCAL_CHANGE ) queueTx(TX_CTRL);
 			return true;
 		}
 		return false;
@@ -394,7 +419,7 @@ bool RcController::evaluatePressureBoost() {
 	}
 	m_co2HighMs = 0;
 	m_co2LowMs = 0;
-	m_ctrlPending = RC_CTRL_FLAG_ON_LOCAL_CHANGE;	// 풍량 단계 1 <-> 2
+	if( RC_CTRL_FLAG_ON_LOCAL_CHANGE ) queueTx(TX_CTRL);	// 풍량 단계 1 <-> 2
 	LOGI("Pressure CO2 boost %s (co2=%d)", m_dto.pressBoost ? "on" : "off", co2);
 	return true;
 }
@@ -432,8 +457,9 @@ bool RcController::setReservationState(const std::string& reservation) {
 				else if( m_dto.mode == RC::STOP_RESERVE ) m_dto.mode = RC::RUN;
 				m_dto.night = false;
 				m_resvState = RESV_NONE;
+				dropTx(TX_RESV);
 			}
-			if( RC_SEND_FUNCTION_FRAME ) m_funcPending = true;
+			if( RC_SEND_FUNCTION_FRAME ) queueTx(TX_FUNC);
 			markLocalChange();
 		}
 		notifyUi();
@@ -470,8 +496,15 @@ bool RcController::setReservationState(const std::string& reservation) {
 			m_dto.stopMin = (uint16_t)m;
 			m_resvSel = PLC::B5_STOP_RSV_TM;
 		}
-		if( RC_SEND_RESERVE_TIME_FRAME ) {
-			m_resvState = RC_RESERVE_TIME_AFTER_MODE ? RESV_ARMED : RESV_READY;
+		armReserve((uint16_t)m);	// RC 가 정확히 m 분 후 실행 (MAIN 에는 시간 단위로 올림 전송)
+		if( isStart ) m_resvFired = 3;	// 가동예약: ERV 정지, 화면은 어둡게
+		// 예약 시간 프레임은 정지예약만 (가동예약은 MAIN 에 정지를 보내고 RC 가 카운트)
+		if( RC_SEND_RESERVE_TIME_FRAME && !isStart ) {
+			m_resvState = RC_RESERVE_TIME_AFTER_MODE ? RESV_ARMED : RESV_NONE;
+			if( !RC_RESERVE_TIME_AFTER_MODE ) queueTx(TX_RESV);
+		} else {
+			m_resvState = RESV_NONE;
+			dropTx(TX_RESV);
 		}
 		markLocalChange();
 	}
@@ -495,8 +528,9 @@ bool RcController::setVspBypassSetting(const std::string& exhstH, const std::str
 bool RcController::setVsp(bool bypass, const std::string* volts) {
 	uint8_t u[6];
 	for( int i = 0 ; i < 6 ; i++ ) {
-		if( !parseVsp(volts[i], u[i]) ) {
-			LOGE("VSP out of range: %s", volts[i].c_str());
+		const int level = 2 - i % 3;	// H, M, L -> 2, 1, 0
+		if( !parseVsp(volts[i], u[i]) || !RC::vspInLevel(level, u[i]) ) {
+			LOGE("VSP out of range for %s: %s", level == 2 ? "high" : level == 1 ? "mid" : "low", volts[i].c_str());
 			return false;
 		}
 	}
@@ -512,11 +546,11 @@ bool RcController::setVsp(bool bypass, const std::string* volts) {
 		if( *eH != u[0] || *eM != u[1] || *eL != u[2] ) {
 			*eH = u[0]; *eM = u[1]; *eL = u[2];
 			// 양압/음압 중에는 MAIN 의 그 세트에 양압/음압 표가 있음 - 원래 표는 모드 해제 때 전송
-			if( RC_SEND_C5_ON_VSP_CHANGE && m_vspSkew != (bypass ? SKEW_BYPASS : SKEW_HEAT) ) m_vspPending |= bypass ? VSP_PEND_BP_EXHAUST : VSP_PEND_EXHAUST;
+			if( RC_SEND_C5_ON_VSP_CHANGE && m_vspSkew != (bypass ? SKEW_BYPASS : SKEW_HEAT) ) queueTx(bypass ? TX_VSP_BP_EXH : TX_VSP_EXH);
 		}
 		if( *sH != u[3] || *sM != u[4] || *sL != u[5] ) {
 			*sH = u[3]; *sM = u[4]; *sL = u[5];
-			if( RC_SEND_C5_ON_VSP_CHANGE && m_vspSkew != (bypass ? SKEW_BYPASS : SKEW_HEAT) ) m_vspPending |= bypass ? VSP_PEND_BP_SUPPLY : VSP_PEND_SUPPLY;
+			if( RC_SEND_C5_ON_VSP_CHANGE && m_vspSkew != (bypass ? SKEW_BYPASS : SKEW_HEAT) ) queueTx(bypass ? TX_VSP_BP_SUP : TX_VSP_SUP);
 		}
 		m_nvsDirty = true;
 		m_lastChangeMs = millis();
@@ -529,7 +563,7 @@ bool RcController::setFilterReset() {
 	{
 		Guard g(m_mutex);
 		if( lockedOut(false) ) return false;
-		if( RC_SEND_FILTER_FRAME ) m_filterPending = true;
+		if( RC_SEND_FILTER_FRAME ) queueTx(TX_FILTER);
 		m_dto.filterUsedMin = 0;
 		m_filterRunMs = 0;
 	}
@@ -549,7 +583,7 @@ bool RcController::setFilterInitial(int x100) {
 		Guard g(m_mutex);
 		if( lockedOut(false) ) return false;
 		m_dto.filterInit = (uint8_t)x100;
-		if( RC_SEND_FILTER_FRAME ) m_filterPending = true;
+		if( RC_SEND_FILTER_FRAME ) queueTx(TX_FILTER);
 		m_nvsDirty = true;
 		m_lastChangeMs = millis();
 		// 초기값 전송 = 필터 초기화 (MAIN 도 필터시간을 초기값으로)
@@ -595,7 +629,7 @@ bool RcController::setFunctionState(const std::string& func, bool on) {
 			return false;
 		}
 		if( funcFrame && RC_SEND_FUNCTION_FRAME ) {
-			m_funcPending = true;
+			queueTx(TX_FUNC);
 		}
 		m_dto.dropRcModesIfOverridden();	// 급기/배기 단독 -> 양압/음압 해제
 		syncPressureVsp(false);
@@ -615,43 +649,30 @@ void RcController::setLocalSensors(const RC::SensorCache& sensor) {
 	{
 		Guard g(m_mutex);
 		m_sensor = sensor;
-		changed = evaluateAuto();
-		changed = evaluatePressureBoost() || changed;
+		changed = evaluatePressureBoost();
 	}
 	if( changed ) {
 		notifyUi();
 	}
 }
 
-// 구 RC 2.4.5 / Table 4: 자동 모드에서 RC 가 풍량, 전열 /청정 결정
-bool RcController::evaluateAuto() {
-	if( !m_dto.autoActive() ) {
-		m_autoValid = false;
-		return false;
-	}
-	const RC::AutoResult r = RC::autoDecide(m_sensor.hasCo2, m_sensor.co2,
-		m_sensor.hasPm, m_sensor.pm25, m_sensor.pm10);
-	if( m_autoValid && r.volume == m_dto.autoVolume && r.clean == m_dto.autoClean ) {
-		return false;
-	}
-	const uint32_t now = millis();
-	if( m_autoValid && now - m_autoChangedMs < RC_AUTO_MIN_HOLD_MS ) {
-		return false;
-	}
-	m_dto.autoVolume = r.volume;
-	m_dto.autoClean = r.clean;
-	m_autoValid = true;
-	m_autoChangedMs = now;
-	m_ctrlPending = RC_CTRL_FLAG_ON_LOCAL_CHANGE;	// RC 가 바꾼 제어값
-	LOGI("Auto: fan=%u %s (co2=%d pm2.5=%d pm10=%d)", (unsigned)r.volume, r.clean ? "clean" : "vent",
-		m_sensor.hasCo2 ? m_sensor.co2 : -1, m_sensor.hasPm ? m_sensor.pm25 : -1,
-		m_sensor.hasPm ? m_sensor.pm10 : -1);
-	return true;
-}
-
 RcDto RcController::getState() {
 	Guard g(m_mutex);
 	return m_dto;
+}
+
+int RcController::reserveLeftMin() {
+	Guard g(m_mutex);
+	if( !m_resvActive ) return -1;
+	const int32_t left = (int32_t)(m_resvDueMs - millis());
+	return left <= 0 ? 0 : (int)((left + 59999) / 60000);	// 올림: 9:30 남음 → 10
+}
+
+int RcController::takeScreenRequest() {
+	Guard g(m_mutex);
+	const int f = m_resvFired;
+	m_resvFired = 0;
+	return f;
 }
 
 RC::SensorCache RcController::getSensors() {
@@ -693,6 +714,7 @@ void RcController::uiTick() {
 	}
 
 	if( RC_FILTER_LOCAL_COUNT ) countFilterTime();
+	tickReserve();
 
 	if( m_refreshPending.exchange(false) ) {
 		dispatchUi();
@@ -713,6 +735,72 @@ void RcController::uiTick() {
 	if( save ) {
 		saveSettings(copy, skewed);
 	}
+}
+
+// ---- 가동/정지 예약 (RC 카운트) ----
+
+namespace {
+const char* kResvNs = "rc_resv";
+const char* kResvKey = "left";	// 남은 분, 0 = 예약 없음
+}
+
+void RcController::armReserve(uint16_t minutes) {
+	m_resvActive = true;
+	m_resvStart = m_dto.mode == RC::START_RESERVE;
+	m_resvMin = m_resvStart ? m_dto.startMin : m_dto.stopMin;
+	m_resvDueMs = millis() + (uint32_t)minutes * 60000u;
+	m_resvSavedMin = 0;	// 다음 tick 에서 저장
+	LOGI("Timer armed: %s in %u min", m_dto.mode == RC::START_RESERVE ? "start" : "stop", (unsigned)minutes);
+}
+
+void RcController::saveReserveLeft(uint16_t minutes) {
+	nvs_util::saveU16(kResvNs, kResvKey, minutes);
+}
+
+uint16_t RcController::loadReserveLeft() {
+	uint16_t v = 0;
+	return nvs_util::loadU16(kResvNs, kResvKey, &v) ? v : 0;
+}
+
+// 매 UI 루프: 예약 시간이 되면 가동 / 정지. 예약이 RC 에서 풀리면 (전원 키,
+// 취소) 카운트도 끝. 남은 분이 바뀔 때마다 NVS 저장 (정전 후 이어서).
+void RcController::tickReserve() {
+	int save = -1;	// NVS 에 쓸 남은 분, -1 = 쓰지 않음
+	bool fired = false;
+	{
+		Guard g(m_mutex);
+		const bool reserved = m_dto.mode == (m_resvStart ? RC::START_RESERVE : RC::STOP_RESERVE);
+		if( !m_resvActive || !reserved ) {
+			// 끝난 예약 (handleFrame 이 끝냈거나 RC 에서 풀림): NVS 를 한 번 0 으로
+			if( m_resvActive || m_resvSavedMin != 0 ) save = 0;
+			m_resvActive = false;
+			m_resvSavedMin = 0;
+		} else if( (int32_t)(m_resvDueMs - millis()) <= 0 ) {
+			m_resvActive = false;
+			m_resvSavedMin = 0;
+			save = 0;
+			fired = true;
+			if( m_resvStart ) {
+				m_dto.mode = RC::RUN;
+				if( m_dto.volume == 0 ) m_dto.volume = 1;
+			} else {
+				m_dto.mode = RC::STOP;
+			}
+			m_resvState = RESV_NONE;
+			dropTx(TX_RESV);
+			markLocalChange();
+			m_resvFired = m_resvStart ? 1 : 2;
+			LOGI("Timer: %s now", m_resvStart ? "start" : "stop");
+		} else {
+			const uint16_t mins = (uint16_t)(((int32_t)(m_resvDueMs - millis()) + 59999) / 60000);
+			if( mins != m_resvSavedMin ) {
+				m_resvSavedMin = mins;
+				save = mins;
+			}
+		}
+	}
+	if( save >= 0 ) saveReserveLeft((uint16_t)save);
+	if( fired || save > 0 ) notifyUi();	// 남은 분이 줄면 화면 카운트다운 갱신
 }
 
 // RC 자체 필터 사용시간: 앱 루프마다 경과 시간을 더하고 1분마다 반영,
@@ -752,12 +840,28 @@ void RcController::handleFrame(const uint8_t frame[6]) {
 	LOGI("%02X RX: %s", frame[0], PlcService::toHex(frame, PLC::FRAME_LEN).c_str());
 
 	bool changed = false;
+	bool filterReset = false;
 	{
 		Guard g(m_mutex);
 		switch( frame[0] ) {
 			case PLC::D5:
 			case PLC::E5:
+				// E5 모드 5 = 필터 시간 리셋 (MAIN 에서 리셋): RC 자체 카운트도 0
+				if( frame[0] == PLC::E5 && frame[1] != PLC::NO_CHANGE &&
+					((frame[1] & PLC::MODE_MASK_E5) >> 4) == 5 ) {
+					m_dto.filterUsedMin = 0;
+					m_filterRunMs = 0;
+					filterReset = true;
+				}
 				changed = m_dto.structConverter(PlcService::fromBytes<PLC::d5e5b5>(frame));
+				// RC 예약 카운트 중: 예약은 RC 가 관리. MAIN 이 보고하는 모드 / 시간(시간
+				// 단위)이 예약을 덮지 않게 함. (OK 직후 MAIN 은 아직 이전 상태 RUN 을
+				// 보고하므로, 그걸로 가동예약을 끝내면 예약이 바로 사라짐.)
+				if( m_resvActive ) {
+					m_dto.mode = m_resvStart ? RC::START_RESERVE : RC::STOP_RESERVE;
+					if( m_resvStart ) m_dto.startMin = m_resvMin;
+					else m_dto.stopMin = m_resvMin;
+				}
 				break;
 			case PLC::D6:
 				changed = m_dto.structConverter(PlcService::fromBytes<PLC::d6b6>(frame));
@@ -790,9 +894,12 @@ void RcController::handleFrame(const uint8_t frame[6]) {
 		if( changed ) {
 			m_nvsDirty = true;
 			m_lastChangeMs = millis();
-			evaluateAuto();	// MAIN 이 자동 진입/해제했을 수 있음
 			syncPressureVsp(false);	// MAIN 이 모드를 바꿔 양압/음압이 해제됐을 수 있음
 		}
+	}
+	if( filterReset ) {
+		saveFilterMinutes(0);
+		LOGI("Filter time reset by MAIN (E5 mode 5)");
 	}
 	notifyUi();
 }
@@ -800,76 +907,84 @@ void RcController::handleFrame(const uint8_t frame[6]) {
 bool RcController::buildReply(uint8_t header, uint8_t out[6]) {
 	Guard g(m_mutex);
 
+	// 사용자 명령 로그: "C5 TX: C5 01 2C 50 5C xx (queue 1 more)"
+	auto logCmd = [&]() {
+		LOGI("%02X TX: %s (queue %u more)", out[0], PlcService::toHex(out, PLC::FRAME_LEN).c_str(),
+			(unsigned)m_txqLen);
+	};
+
 	// B5 일반 응답 + 예약 모드가 실리면 시간 프레임 준비
 	auto normalB5 = [&](bool ctrl) {
-		const PLC::d5e5b5 packet = m_dto.makeB5(ctrl);
+		PLC::d5e5b5 packet = m_dto.makeB5(ctrl);
+		// 가동예약 카운트 중: MAIN 은 가동예약 모드에서도 계속 돌기 때문에 정지로 보냄.
+		// 예약은 RC 가 세고, 시간이 되면 RUN 을 보냄. 화면은 가동예약 그대로.
+		if( m_resvActive && m_resvStart ) packet.data2 = RC::STOP;
 		if( m_resvState == RESV_ARMED &&
 			(packet.data2 == PLC::B5_RUN_RSV || packet.data2 == PLC::B5_STOP_RSV) ) {
-			m_resvState = RESV_READY;
+			m_resvState = RESV_NONE;
+			queueTx(TX_RESV);	// 모드 B5 다음에 시간 프레임
 		}
 		PlcService::toBytes(packet, out);
 	};
 
 	switch( header ) {
 		case PLC::D5: {
-			// 우선순위: C5 (VSP) -> 예약 시간 B5 -> 필터 B5 -> Function B5 -> 일반 B5
-			// 전열 표: 양압/음압이면 그 설정점 표 (약 = 설정점, 중/강 = 부스트), 아니면 원래 표
-			if( m_vspPending & VSP_PEND_EXHAUST ) {
-				m_vspPending &= ~VSP_PEND_EXHAUST;
-				uint8_t l = m_dto.vspExhaustL, m = m_dto.vspExhaustM, h = m_dto.vspExhaustH;
-				if( m_vspSkew == SKEW_HEAT ) m_dto.pressureVspTable(false, l, m, h);
-				PlcService::toBytes(PlcService::makeC5(PLC::C5_VSP_EXHAUST_HEAT_EXCH, l, m, h), out);
+			// 사용자 명령이 있으면 그것부터, 한 번에 하나씩 사용자가 한 순서대로
+			if( m_txqLen ) {
+				const uint8_t cmd = m_txq[0];
+				dropTx(cmd);
+				switch( cmd ) {
+					case TX_VSP_EXH:
+					case TX_VSP_SUP:
+					case TX_VSP_BP_EXH:
+					case TX_VSP_BP_SUP: {
+						const bool bp = cmd >= TX_VSP_BP_EXH;
+						const bool supply = cmd == TX_VSP_SUP || cmd == TX_VSP_BP_SUP;
+						uint8_t l, m, h;
+						if( bp ) {
+							l = supply ? m_dto.vspBpSupplyL : m_dto.vspBpExhaustL;
+							m = supply ? m_dto.vspBpSupplyM : m_dto.vspBpExhaustM;
+							h = supply ? m_dto.vspBpSupplyH : m_dto.vspBpExhaustH;
+						} else {
+							l = supply ? m_dto.vspSupplyL : m_dto.vspExhaustL;
+							m = supply ? m_dto.vspSupplyM : m_dto.vspExhaustM;
+							h = supply ? m_dto.vspSupplyH : m_dto.vspExhaustH;
+						}
+						// 양압/음압: 그 세트에는 설정점 표 (약 = 설정점, 중/강 = 부스트)
+						if( m_vspSkew == (bp ? SKEW_BYPASS : SKEW_HEAT) ) m_dto.pressureVspTable(supply, l, m, h);
+						const uint8_t sel = bp ? (supply ? PLC::C5_VSP_SUPPLY_BYPASS : PLC::C5_VSP_EXHAUST_BYPASS)
+											   : (supply ? PLC::C5_VSP_SUPPLY_HEAT_EXCH : PLC::C5_VSP_EXHAUST_HEAT_EXCH);
+						PlcService::toBytes(PlcService::makeC5(sel, l, m, h), out);
+						break;
+					}
+					case TX_RESV: {
+						const uint16_t minutes = (m_resvSel == PLC::B5_RUN_RSV_TM) ? m_dto.startMin : m_dto.stopMin;
+						PlcService::toBytes(PlcService::makeB5Time(m_dto, m_resvSel, minutes,
+							RC_RESERVE_TIME_CTRL_FLAG), out);
+						break;
+					}
+					case TX_FILTER:
+						PlcService::toBytes(PlcService::makeB5Filter(m_dto, true), out);
+						break;
+					case TX_FUNC:
+						PlcService::toBytes(PlcService::makeB5Function(m_dto, RC_FUNCTION_FRAME_CTRL_FLAG), out);
+						break;
+					default:	// TX_CTRL
+						normalB5(true);
+						break;
+				}
+				logCmd();
 				return true;
 			}
-			if( m_vspPending & VSP_PEND_SUPPLY ) {
-				m_vspPending &= ~VSP_PEND_SUPPLY;
-				uint8_t l = m_dto.vspSupplyL, m = m_dto.vspSupplyM, h = m_dto.vspSupplyH;
-				if( m_vspSkew == SKEW_HEAT ) m_dto.pressureVspTable(true, l, m, h);
-				PlcService::toBytes(PlcService::makeC5(PLC::C5_VSP_SUPPLY_HEAT_EXCH, l, m, h), out);
-				return true;
-			}
-			if( m_vspPending & VSP_PEND_BP_EXHAUST ) {
-				m_vspPending &= ~VSP_PEND_BP_EXHAUST;
-				uint8_t l = m_dto.vspBpExhaustL, m = m_dto.vspBpExhaustM, h = m_dto.vspBpExhaustH;
-				if( m_vspSkew == SKEW_BYPASS ) m_dto.pressureVspTable(false, l, m, h);
-				PlcService::toBytes(PlcService::makeC5(PLC::C5_VSP_EXHAUST_BYPASS, l, m, h), out);
-				return true;
-			}
-			if( m_vspPending & VSP_PEND_BP_SUPPLY ) {
-				m_vspPending &= ~VSP_PEND_BP_SUPPLY;
-				uint8_t l = m_dto.vspBpSupplyL, m = m_dto.vspBpSupplyM, h = m_dto.vspBpSupplyH;
-				if( m_vspSkew == SKEW_BYPASS ) m_dto.pressureVspTable(true, l, m, h);
-				PlcService::toBytes(PlcService::makeC5(PLC::C5_VSP_SUPPLY_BYPASS, l, m, h), out);
-				return true;
-			}
-			if( m_resvState == RESV_READY ) {
-				m_resvState = RESV_NONE;
-				const uint16_t minutes = (m_resvSel == PLC::B5_RUN_RSV_TM) ? m_dto.startMin : m_dto.stopMin;
-				PlcService::toBytes(PlcService::makeB5Time(m_dto, m_resvSel, minutes,
-					RC_RESERVE_TIME_CTRL_FLAG), out);
-				return true;
-			}
-			if( m_filterPending ) {
-				m_filterPending = false;
-				PlcService::toBytes(PlcService::makeB5Filter(m_dto, true), out);
-				return true;
-			}
-			if( m_funcPending ) {
-				m_funcPending = false;
-				PlcService::toBytes(PlcService::makeB5Function(m_dto, RC_FUNCTION_FRAME_CTRL_FLAG), out);
-				return true;
-			}
-			normalB5(m_ctrlPending);
-			m_ctrlPending = false;
+			normalB5(false);
 			return true;
 		}
 		case PLC::E5: {
-			// E5 반영 후 상태 -> 새 상태를 보고
-			const bool ctrl = RC_CTRL_FLAG_IN_E5_REPLY && m_ctrlPending;
+			// E5 반영 후 상태 -> 새 상태를 보고 (제어 FLAG 가 맨 앞이면 같이)
+			const bool ctrl = RC_CTRL_FLAG_IN_E5_REPLY && m_txqLen && m_txq[0] == TX_CTRL;
+			if( ctrl ) dropTx(TX_CTRL);
 			normalB5(ctrl);
-			if( ctrl ) {
-				m_ctrlPending = false;
-			}
+			if( ctrl ) logCmd();
 			return true;
 		}
 		case PLC::D6:

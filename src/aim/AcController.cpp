@@ -346,6 +346,16 @@ void AcController::handleEvents(uint32_t ev, const AcState &s) {
     printf("[AIM] link %s (addr %u)%s\n", linkName(s.link), m_cfg.addr,
            s.controllable() ? ", control OK" : waiting ? ", retrying until the AIM answers" : "");
   }
+  // Handheld remote: always allowed. If the AIM reports it blocked, allow it
+  // again (at most every 30 s, so a write that does not stick is not spammed).
+  if ((ev & EV_VALUES) && s.everValid && !s.remoteAllowed()) {
+    static uint32_t s_lastFixMs = 0;
+    const uint32_t now = nowMs();
+    if (s_lastFixMs == 0 || now - s_lastFixMs >= 30000) {
+      s_lastFixMs = now;
+      setRemoteAllowed(true);
+    }
+  }
   if ((ev & EV_VALUES) && s.everValid)
     printf("[AIM] AC %s %s set %d.%d room %d.%d fan %u remote %u filter %u err %u type 0x%02X\n",
            s.power() ? "ON" : "OFF", modeName(s.mode()), s.setX10() / 10, s.setX10() % 10, s.roomX10() / 10,
@@ -391,6 +401,7 @@ void AcController::loadCfg() {
     m_cfg = c;
     if (upgrade) saveCfg();
   }
+  m_cfg.mode = (uint8_t)LinkMode::Auto;  // fixed: AUTO (scan, keep the address found)
 }
 
 void AcController::saveCfg() {

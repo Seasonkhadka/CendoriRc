@@ -5,6 +5,8 @@
 #include "ui_icons.h"
 #include "fonts/ui_fonts.h"
 #include "ui_lang.h"
+#include "ui_fan_fill.h"
+#include "ui_format.h"
 
 #include <stdio.h>
 
@@ -22,11 +24,13 @@ lv_obj_t *s_aqi_arc = nullptr;
 lv_obj_t *s_aqi_temp_label = nullptr;
 lv_obj_t *s_aqi_rh_label = nullptr;
 
-lv_obj_t *s_fan_segs[6] = {};  // single fan gauge (kFanSegs)
-lv_obj_t *s_fan_lvl[3] = {};  // 약 / 중 / 강 markers around the ring, current one lit
-lv_obj_t *s_vsp_supply_label = nullptr;
-lv_obj_t *s_vsp_exhaust_label = nullptr;
+lv_obj_t *s_fan_zone[2][3] = {};  // [급기, 배기][약, 중, 강] ring zones
+lv_obj_t *s_fan_lvl[2][3] = {};   // 약 / 중 / 강 markers around each ring, current one lit
+int s_fan_level = 0;              // 0-3
+int s_fan_vsp[2] = {};            // 급기, 배기 in 0.05 V units (0 = fan not running)
+lv_obj_t *s_lock_icon = nullptr;  // under the 급기 / 배기 labels, visible while locked
 lv_obj_t *s_reservation_label = nullptr;
+lv_obj_t *s_resv_row = nullptr;  // invisible while no timer is set
 lv_obj_t *s_mode_badge_label = nullptr;
 
 // ---- style helpers (plain / row / label shared: ui_widgets.h) ----
@@ -49,10 +53,7 @@ lv_obj_t *make_card(lv_obj_t *parent) {
   return card;
 }
 
-// Decorative outer tick ring for the AQI hero gauge - no indicator/needle,
-// just the dashed scale. The glowing value sits on a separate, distinctly
-// smaller arc (make_value_arc) with a clear gap between the two, matching
-// the two-ring look of the mockup instead of one thick donut band.
+// AQI gauge: outer tick scale only; the value is the smaller arc inside it.
 lv_obj_t *make_tick_ring(lv_obj_t *parent, lv_coord_t size) {
   lv_obj_t *meter = lv_meter_create(parent);
   lv_obj_remove_style_all(meter);
@@ -67,49 +68,53 @@ lv_obj_t *make_tick_ring(lv_obj_t *parent, lv_coord_t size) {
   return meter;
 }
 
-// Fan gauge ring: 6 separate segments over the 270deg sweep (gap at the
-// bottom). Each fan step lights 2 more segments: 약 2, 중 4, 강 6.
-constexpr int kFanSegs = 6;
-constexpr int kFanSegGapDeg =12;
+// Fan ring: 3 zones (약 / 중 / 강) over the 270deg sweep, gap at the
+// bottom. Each zone is an arc filled 0-100 (ui_fan_fill::zone).
+constexpr int kZoneGapDeg = 10;
 
-void make_segment_ring(lv_obj_t *parent, lv_coord_t size, lv_coord_t width, lv_obj_t *out[kFanSegs]) {
-  const int span = (270 - (kFanSegs - 1) * kFanSegGapDeg) / kFanSegs;
-  for (int i = 0; i < kFanSegs; i++) {
-    const int start = 135 + i * (span + kFanSegGapDeg);
-    lv_obj_t *seg = lv_arc_create(parent);
-    lv_obj_remove_style_all(seg);
-    lv_obj_set_size(seg, size, size);
-    lv_obj_center(seg);
-    lv_obj_clear_flag(seg, LV_OBJ_FLAG_CLICKABLE);
-    lv_arc_set_bg_angles(seg, start % 360, (start + span) % 360);
-    lv_obj_remove_style(seg, NULL, LV_PART_KNOB);
-    lv_obj_remove_style(seg, NULL, LV_PART_INDICATOR);
-    lv_obj_set_style_arc_width(seg, width, LV_PART_MAIN);
-    lv_obj_set_style_arc_rounded(seg, true, LV_PART_MAIN);
-    lv_obj_set_style_arc_color(seg, c(TRACK), LV_PART_MAIN);
-    lv_obj_set_style_arc_opa(seg, LV_OPA_TRANSP, LV_PART_INDICATOR);
-    
-    out[i] = seg;
+void make_zone_ring(lv_obj_t *parent, lv_coord_t size, lv_coord_t width, lv_obj_t *out[3]) {
+  const int span = 90 - kZoneGapDeg;
+  for (int i = 0; i < 3; i++) {
+    const int start = 135 + i * 90 + kZoneGapDeg / 2;
+    lv_obj_t *z = lv_arc_create(parent);
+    lv_obj_remove_style_all(z);
+    lv_obj_set_size(z, size, size);
+    lv_obj_center(z);
+    lv_obj_clear_flag(z, LV_OBJ_FLAG_CLICKABLE);
+    lv_arc_set_bg_angles(z, start % 360, (start + span) % 360);
+    lv_arc_set_range(z, 0, 100);
+    lv_arc_set_value(z, 0);
+    lv_obj_remove_style(z, NULL, LV_PART_KNOB);
+    lv_obj_set_style_arc_width(z, width, LV_PART_MAIN);
+    lv_obj_set_style_arc_rounded(z, true, LV_PART_MAIN);
+    lv_obj_set_style_arc_color(z, c(TRACK), LV_PART_MAIN);
+    lv_obj_set_style_arc_width(z, width, LV_PART_INDICATOR);
+    lv_obj_set_style_arc_rounded(z, true, LV_PART_INDICATOR);
+    lv_obj_set_style_arc_color(z, c(ACCENT_CYAN), LV_PART_INDICATOR);
+    lv_obj_set_style_arc_opa(z, LV_OPA_TRANSP, LV_PART_INDICATOR);
+    out[i] = z;
   }
 }
 
-// Lights the first `lit` segments (fan level x 2).
-void light_segments(lv_obj_t *const segs[kFanSegs], int lit) {
-  for (int i = 0; i < kFanSegs; i++) {
-    if (segs[i]) lv_obj_set_style_arc_color(segs[i], c(i < lit ? ACCENT_CYAN : TRACK), LV_PART_MAIN);
+void redraw_fans() {
+  for (int f = 0; f < 2; f++) {
+    for (int z = 0; z < 3; z++) {
+      lv_obj_t *arc = s_fan_zone[f][z];
+      if (arc) {
+        const int v = ui_fan_fill::zone(s_fan_level, s_fan_vsp[f], s_fan_vsp[1 - f], z);
+        lv_arc_set_value(arc, v);
+        lv_obj_set_style_arc_opa(arc, v > 0 ? LV_OPA_COVER : LV_OPA_TRANSP, LV_PART_INDICATOR);
+      }
+      lv_obj_t *l = s_fan_lvl[f][z];
+      if (!l) continue;
+      const bool lit = s_fan_level == z + 1;
+      lv_obj_set_style_text_color(l, c(lit ? ACCENT_CYAN : TEXT_DIM), 0);
+      lv_obj_set_style_text_font(l, lit ? &ui_font_sm : &ui_font_xs, 0);
+    }
   }
 }
 
-// 0-100 % -> lit segments (33 % = 2, 66 % = 4, 100 % = 6).
-int segments_for_pct(int pct) {
-  if (pct < 0) pct = 0;
-  if (pct > 100) pct = 100;
-  return (pct * kFanSegs + 50) / 100;
-}
-
-// A single value arc: dim background track + glowing rounded indicator.
-// Angle span is always 135deg -> 45deg the long way (270deg sweep, gap at
-// the bottom) to match the mockup's gauge style.
+// Value arc 0-100 over 270deg (gap at the bottom): track + rounded indicator.
 lv_obj_t *make_value_arc(lv_obj_t *parent, lv_coord_t size, lv_coord_t width, int value) {
   lv_obj_t *arc = lv_arc_create(parent);
   lv_obj_remove_style_all(arc);
@@ -163,57 +168,54 @@ void build_card_aqi(lv_obj_t *parent) {
   lv_obj_align(s_aqi_rh_label, LV_ALIGN_CENTER, 0, 20);
 }
 
-// ---- heat-recovery card --------------------------------------------------
+// ---- ventilation card -----------------------------------------------------
 
-void format_vsp_text(char *buf, size_t n, int units) {
-  if (units <= 0) {
-    snprintf(buf, n, "--");
-    return;
-  }
-  const int cv = units * 5;
-  snprintf(buf, n, "%d.%02dV", cv / 100, cv % 100);
-}
-
-lv_obj_t *build_vsp_col(lv_obj_t *parent, const char *tag, lv_obj_t **out_value) {
+// One fan: zone ring with the fan icon inside and 약 / 중 / 강 around it,
+// then its name ("급기") below.
+void build_fan_gauge(lv_obj_t *parent, int f, const char *tag) {
   lv_obj_t *col = make_plain(parent);
-  lv_obj_set_size(col, 78, LV_PCT(100));
+  lv_obj_set_size(col, 150, LV_SIZE_CONTENT);
   lv_obj_set_flex_flow(col, LV_FLEX_FLOW_COLUMN);
   lv_obj_set_flex_align(col, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-  lv_obj_set_style_pad_row(col, 4, 0);
-  make_label(col, tag, &ui_font_sm, TEXT_SECONDARY);
-  *out_value = make_label(col, "--", &ui_font_md, TEXT_PRIMARY);
-  return col;
-}
+  lv_obj_set_style_pad_row(col, 6, 0);
+  lv_obj_add_flag(col, LV_OBJ_FLAG_OVERFLOW_VISIBLE);
 
-lv_obj_t *build_fan_diagram(lv_obj_t *parent) {
-  lv_obj_t *row = make_row(parent, LV_PCT(100), 170, 16);
-  lv_obj_set_flex_align(row, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-
-  build_vsp_col(row, tr("급기", "Supply"), &s_vsp_supply_label);
-
-  lv_obj_t *wrapper = make_plain(row);
-  lv_obj_set_size(wrapper, 130, 130);
+  lv_obj_t *wrapper = make_plain(col);
+  lv_obj_set_size(wrapper, 108, 108);
   lv_obj_add_flag(wrapper, LV_OBJ_FLAG_OVERFLOW_VISIBLE);
-
-  make_segment_ring(wrapper, 122, 8, s_fan_segs);
-  light_segments(s_fan_segs, segments_for_pct(66));
-
-  ui_icons::fan(wrapper, 36, c(TEXT_PRIMARY));
+  make_zone_ring(wrapper, 104, 8, s_fan_zone[f]);
+  ui_icons::fan(wrapper, 32, c(TEXT_PRIMARY));
   lv_obj_t *icon = lv_obj_get_child(wrapper, lv_obj_get_child_cnt(wrapper) - 1);
   lv_obj_center(icon);
 
-  // Fixed level markers just outside the ring (low left, mid top, high
-  // right); set_fan_level() lights the current one.
-  s_fan_lvl[0] = make_label(wrapper, tr("약", "Low"), &ui_font_xs, TEXT_DIM);
-  lv_obj_align(s_fan_lvl[0], LV_ALIGN_LEFT_MID, -14, 0);
-  s_fan_lvl[1] = make_label(wrapper, tr("중", "Mid"), &ui_font_xs, TEXT_DIM);
-  lv_obj_align(s_fan_lvl[1], LV_ALIGN_TOP_MID, 0, -20);
-  s_fan_lvl[2] = make_label(wrapper, tr("강", "High"), &ui_font_xs, TEXT_DIM);
-  lv_obj_align(s_fan_lvl[2], LV_ALIGN_RIGHT_MID, 14, 0);
+  // markers just outside each zone: 약 left, 중 top, 강 right
+  s_fan_lvl[f][0] = make_label(wrapper, tr("약", "Low"), &ui_font_xs, TEXT_DIM);
+  lv_obj_align(s_fan_lvl[f][0], LV_ALIGN_LEFT_MID, -16, 0);
+  s_fan_lvl[f][1] = make_label(wrapper, tr("중", "Mid"), &ui_font_xs, TEXT_DIM);
+  lv_obj_align(s_fan_lvl[f][1], LV_ALIGN_TOP_MID, 0, -18);
+  s_fan_lvl[f][2] = make_label(wrapper, tr("강", "High"), &ui_font_xs, TEXT_DIM);
+  lv_obj_align(s_fan_lvl[f][2], LV_ALIGN_RIGHT_MID, 16, 0);
 
-  build_vsp_col(row, tr("배기", "Exhaust"), &s_vsp_exhaust_label);
+  make_label(col, tag, &ui_font_sm, TEXT_SECONDARY);
+}
 
-  return row;
+// Both fan gauges, then the lock icon centred under their names.
+lv_obj_t *build_fan_diagram(lv_obj_t *parent) {
+  lv_obj_t *box = make_plain(parent);
+  lv_obj_set_size(box, LV_PCT(100), 170);
+  lv_obj_set_flex_flow(box, LV_FLEX_FLOW_COLUMN);
+  lv_obj_set_flex_align(box, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+  lv_obj_set_style_pad_row(box, 4, 0);
+  lv_obj_add_flag(box, LV_OBJ_FLAG_OVERFLOW_VISIBLE);
+  lv_obj_t *row = make_row(box, LV_PCT(100), LV_SIZE_CONTENT, 24);
+  lv_obj_set_flex_align(row, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
+  lv_obj_add_flag(row, LV_OBJ_FLAG_OVERFLOW_VISIBLE);
+  build_fan_gauge(row, 0, tr("급기", "Supply"));
+  build_fan_gauge(row, 1, tr("배기", "Exhaust"));
+  s_lock_icon = ui_icons::lock(box, 18, c(WARN));
+  lv_obj_set_style_opa(s_lock_icon, LV_OPA_TRANSP, 0);  // set_lock()
+  redraw_fans();
+  return box;
 }
 
 void build_card_climate(lv_obj_t *parent) {
@@ -222,7 +224,7 @@ void build_card_climate(lv_obj_t *parent) {
   lv_obj_set_flex_grow(card, 1);
   lv_obj_set_flex_align(card, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
 
-  // "전열교환 (HEAT RECOVERY)" pill
+  // mode badge pill (e.g. "전열 모드")
   lv_obj_t *pill = make_plain(card);
   lv_obj_set_size(pill, LV_SIZE_CONTENT, 32);
   lv_obj_set_style_bg_color(pill, c(BADGE_BG), 0);
@@ -235,15 +237,17 @@ void build_card_climate(lv_obj_t *parent) {
   lv_obj_set_flex_align(pill, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
   lv_obj_set_style_pad_column(pill, 6, 0);
   ui_icons::refresh(pill, 18, c(BADGE_TEXT));
-  s_mode_badge_label = make_label(pill, tr("전열교환", "HEAT RECOVERY"), &ui_font_sm, BADGE_TEXT);
+  s_mode_badge_label = make_label(pill, tr("전열 모드", "VENTILATION"), &ui_font_sm, BADGE_TEXT);
 
   build_fan_diagram(card);
 
-  // Humidify reservation
+  // Timer row: shown only while a start / stop timer is set (set_reservation)
   lv_obj_t *resv = make_row(card, LV_PCT(100), 24, 6);
   lv_obj_set_flex_align(resv, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
   ui_icons::clock(resv, 16, c(TEXT_SECONDARY));
-  s_reservation_label = make_label(resv, tr("가동예약 08:00", "Start 08:00"), &ui_font_sm, TEXT_SECONDARY);
+  s_reservation_label = make_label(resv, "", &ui_font_sm, TEXT_SECONDARY);
+  lv_obj_set_style_opa(resv, LV_OPA_TRANSP, 0);
+  s_resv_row = resv;
 }
 
 } // namespace
@@ -268,10 +272,7 @@ lv_obj_t *create(lv_obj_t *parent) {
   return root;
 }
 
-// ---------------------------------------------------------------------
-// Live-data setters. Not wired to anything yet - hook these up once the
-// corresponding sensor / RTC / network IO is defined.
-// ---------------------------------------------------------------------
+// ---- live-data setters (main.cpp) ----
 
 void set_aqi(int aqi, const char *label, uint32_t color) {
   if (s_aqi_num_label) {
@@ -313,25 +314,23 @@ void set_mode_badge(const char *text) {
 
 void set_fan_level(int level) {
   if (level < 0 || level > 3) return;
-  light_segments(s_fan_segs, segments_for_pct(level * 100 / 3));
-  for (int i = 0; i < 3; i++) {
-    if (!s_fan_lvl[i]) continue;
-    const bool lit = level == i + 1;
-    lv_obj_set_style_text_color(s_fan_lvl[i], c(lit ? ACCENT_CYAN : TEXT_DIM), 0);
-    lv_obj_set_style_text_font(s_fan_lvl[i], lit ? &ui_font_sm : &ui_font_xs, 0);
-  }
+  s_fan_level = level;
+  redraw_fans();
 }
 
 void set_fan_vsp(int supply_units, int exhaust_units) {
-  char buf[16];
-  if (s_vsp_supply_label) {
-    format_vsp_text(buf, sizeof(buf), supply_units);
-    lv_label_set_text(s_vsp_supply_label, buf);
-  }
-  if (s_vsp_exhaust_label) {
-    format_vsp_text(buf, sizeof(buf), exhaust_units);
-    lv_label_set_text(s_vsp_exhaust_label, buf);
-  }
+  s_fan_vsp[0] = supply_units;
+  s_fan_vsp[1] = exhaust_units;
+  redraw_fans();  // the gauges only - no VSP text on the dashboard
+}
+
+void set_reservation(int type, int minutes) {
+  ui_format::timer_row(s_resv_row, s_reservation_label, type, minutes);
+}
+
+// Lock icon under the 급기 / 배기 labels while the ERV is locked (잠금).
+void set_lock(bool locked) {
+  if (s_lock_icon) lv_obj_set_style_opa(s_lock_icon, locked ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
 }
 
 } // namespace ui_main_screen

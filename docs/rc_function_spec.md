@@ -75,7 +75,7 @@ The main unit (MAIN) always speaks first; the room controller only answers.
 | (1) | 상단 Wi-Fi 표시 | Wi-Fi icon and 연결됨 / 미연결 |
 | (2) | 상단 상태 표시 | Error code (E1 / E2 / E3 / FAN ERR) or filter state (필터 정상 / 필터 청소 / 필터 교체) |
 | (3) | 실외 온도 | "외기 N°C" in the top bar, from MAIN |
-| (4) | 모드 배지 | Current mode on the dashboard (e.g. 전열교환 (HEAT RECOVERY), 자동 청정 (AUTO CLEAN), 정지 (OFF)) |
+| (4) | 모드 배지 | Current mode on the dashboard (e.g. 전열 모드 (VENTILATION), 자동 청정 (AUTO CLEAN), 정지 (OFF)) |
 | (5) | 풍량 표시 | Fan level actually running (약 / 중 / 강) |
 | (6) | 센서 값 | Temperature, humidity, CO2, PM2.5, PM10, VOC, CO (not connected yet) |
 
@@ -174,7 +174,7 @@ Table 3) 초미세먼지 센서
 
 The dust state is the worse of PM2.5 and PM10.
 
-Table 4) 동작 상태 (자동모드)
+Table 4) 동작 상태 (자동모드) - 구 RC 참고용. 이 RC 는 자동을 계산하지 않음: 자동은 ERV(MAIN) 기능이고 RC 는 자동 비트만 보냄.
 
 | CO2 센서 | 초미세먼지 센서 | 풍량 | 모드 |
 |---|---|---|---|

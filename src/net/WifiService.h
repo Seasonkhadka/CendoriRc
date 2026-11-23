@@ -11,6 +11,9 @@
  * @brief ESP-IDF Wi-Fi 호출 모음 (상태 없음 - 상태는 WifiController 가 가진다)
  */
 namespace WifiService {
+	// strncpy that always terminates dst (dstLen > 0)
+	void copyStr(char* dst, size_t dstLen, const char* src);
+
 	/**
 	 * @brief netif / 이벤트 루프 / Wi-Fi 드라이버 초기화 후 STA 모드로 시작
 	 *        handler 는 WIFI_EVENT, IP_EVENT 전부 받는다 (이벤트 태스크에서 호출)

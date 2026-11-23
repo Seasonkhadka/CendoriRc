@@ -142,7 +142,8 @@ void Rs485Controller::applyC5(const RS485::Frame& req) {
 	int v[6];
 	for( int i = 0 ; i < 6 ; i++ ) {
 		v[i] = Rs485Service::decodeVspX10(req.d[i]);
-		if( v[i] <= 5 || v[i] >= 55 ) {	// RC 와 같은 범위: 0.5V < V < 5.5V
+		const int units = v[i] * 2;	// x10 -> 0.05V 단위
+		if( !RC::vspInLevel(i % 3, units) ) {	// RC 와 같은 풍량별 범위 (약 2.15~3.2 / 중 3.25~4.3 / 강 4.35~5.45 V)
 			ESP_LOGW(TAG, "C5 VSP out of range (D%d = %d)", i, v[i]);
 			return;
 		}

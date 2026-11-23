@@ -36,6 +36,11 @@ lv_obj_t *create();
 // RC state refresh (UI task only). Redraws the panel if settings is shown.
 void set_state(const RcDto &state);
 
+// Call right after the settings screen is loaded from a dashboard: redraws
+// the menu and the page preview from the live state (changes made while it
+// was hidden were not drawn). UI task only.
+void on_show();
+
 // Switches the outer sidebar selection / content panel directly (0-6:
 // Airflow, Schedule, Wi-Fi, Filter, Clock, Language, Engineer Mode). No-op
 // while nested in Engineer Mode, or while the right-hand panel is being edited.
@@ -68,6 +73,10 @@ void set_wifi_state(const WifiDto &state);
 // Physical-button handlers. main.cpp calls these while settings is open.
 // handle_back() returns true if settings consumed the key (stay on this
 // screen). Returns false when Back should leave settings entirely.
+// Hold-to-repeat: true when holding this arrow key (0 Up, 1 Down, 2 Left,
+// 3 Right) steps a number on the current page: ID, VSP value, timer minutes,
+// weekly schedule hour / minute, clock.
+bool key_repeats(int dir);
 void handle_up();
 void handle_down();
 void handle_left();

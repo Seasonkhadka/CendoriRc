@@ -12,6 +12,7 @@
 #include "ui_icons.h"
 #include "ui_soft_bg.h"
 #include "fonts/ui_fonts.h"
+#include "rc/RcCaps.h"
 #include "rc/RcConfig.h"
 #include "rc/RcController.h"
 #include "aim/AcController.h"
@@ -27,6 +28,7 @@
 #include "port/nvs_util.h"
 #include "rs485/Rs485Config.h"
 #include "ui_lang.h"
+#include "ui_format.h"
 
 using namespace ui_theme;
 using ui_lang::tr;
@@ -76,6 +78,7 @@ inline void glass(lv_obj_t *o, lv_coord_t radius) {
 // outer scope as the real definition - a declaration inside the nested
 // anonymous namespace would just create a second, unrelated symbol).
 void refresh_content();
+void seed_live();  // live state -> s_data for the shown page (preview outside a page)
 
 namespace {
 
@@ -115,7 +118,7 @@ int sel() { return order()[s_selected]; }  // section shown
 // Engineer Mode is a locked sub-area with its own nested sidebar (3 items)
 // and its own content panel per item - selecting it in the outer sidebar
 // shows a simple "portal" panel; pressing OK on that portal drills in.
-constexpr int kEngMenuCount = 4;
+constexpr int kEngMenuCount = 5;
 struct EngMenuItem {
   const char *title;
   const char *subtitle;
@@ -126,6 +129,7 @@ const EngMenuItem kEngMenu[kEngMenuCount] = {
     {"VSP 설정", "(Motor VSP)", "Motor VSP"},
     {"PIN 설정", "(Change PIN)", "Change PIN"},
     {"삼성 연동", "(Samsung A/C)", "Samsung A/C"},
+    {"기능 설정", "(Unit modes)", "Unit modes"},
 };
 
 // Section title; 풍량 설정 is called 환기 설정 next to 냉난방 설정.
@@ -244,8 +248,8 @@ struct SettingsData {
   // 냉난방 설정 (local picks, sent on OK)
   int ac_power = 0, ac_mode = 1, ac_temp = 240, ac_fan = 0, ac_swing = 0, ac_purify = 0;
   // 기기 설정 > 삼성 연동
-  int aim_mode = 2, aim_addr = 1, aim_remote = 1, aim_buzzer = 1;
-  bool aim_buzzer_touched = false;  // reg 12 is write-only: sent only when changed here
+  // 기기 설정 > 기능 설정: modes this ERV has
+  int cap_bypass = 1, cap_clean = 1;
 };
 
 // Set when a new language was saved; main.cpp rebuilds the screens.
@@ -456,9 +460,11 @@ void build_ahu_confirmed_badge(lv_obj_t *parent) {
   static const char *modeShort[RC::UI_MODE_COUNT] = {"Ventilation", "Bypass", "Clean", "Auto", "AI",
                                                      "Positive",    "Negative", "Bypass positive", "Bypass negative"};
   char buf[96];
-  snprintf(buf, sizeof(buf), "%s: %s / %s / Fan %d%s%s", tr("현재 상태", "State"),
+  static const char *fanName[4] = {"Off", "Low", "Mid", "High"};  // same words as the dashboards
+  const int vol = s_rc.effectiveVolume();
+  snprintf(buf, sizeof(buf), "%s: %s / %s / %s%s%s", tr("현재 상태", "State"),
            s_rc.isRunning() ? "ON" : "OFF",
-           modeShort[s_rc.uiMode()], (int)s_rc.effectiveVolume(), s_rc.night ? " / SLEEP" : "",
+           modeShort[s_rc.uiMode()], fanName[vol >= 0 && vol <= 3 ? vol : 0], s_rc.night ? " / SLEEP" : "",
            s_rc.ahuLock ? " / LOCK" : "");
   lv_obj_t *l = make_label(parent, buf, &ui_font_xs, TEXT_DIM);
   lv_obj_set_flex_grow(l, 0);
@@ -503,7 +509,8 @@ bool airflow_focused(AirRow r) { return airflow_row(s_panel_row) == r; }
 
 // One choice in a row card: white filled pill when picked, plain text
 // otherwise - the only selection indicator. icon: 0 none, 1 양압, 2 음압.
-void make_choice(lv_obj_t *parent, const char *text, bool sel, int icon) {
+// enabled = false: a mode this unit does not have - dim, never picked.
+void make_choice(lv_obj_t *parent, const char *text, bool sel, int icon, bool enabled = true) {
   lv_obj_t *pill = make_plain(parent);
   lv_obj_set_height(pill, LV_PCT(100));
   lv_obj_set_flex_grow(pill, 1);
@@ -518,7 +525,8 @@ void make_choice(lv_obj_t *parent, const char *text, bool sel, int icon) {
   lv_obj_set_flex_flow(pill, LV_FLEX_FLOW_ROW);
   lv_obj_set_flex_align(pill, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
   lv_obj_set_style_pad_column(pill, 5, 0);
-  const uint32_t col = sel ? PILL_TEXT : TEXT_SECONDARY;
+  const uint32_t col = sel ? PILL_TEXT : enabled ? TEXT_SECONDARY : TEXT_DIM;
+  if (!enabled) lv_obj_set_style_opa(pill, LV_OPA_40, 0);
   if (icon == 1) ui_icons::pressure_out(pill, 16, c(col));
   if (icon == 2) ui_icons::pressure_in(pill, 16, c(col));
   make_label(pill, text, &ui_font_sm, col);
@@ -549,18 +557,19 @@ void build_airflow_panel(lv_obj_t *parent) {
   }
   build_ahu_confirmed_badge(parent);
 
-  // Row: mode (전열 / 바이패스 / 청정 / 자동 / AI)
-  static const char *modeMain[5] = {"전열", "바이패스", "청정", "자동", "AI"};
-  static const char *modeEn[5] = {"Vent", "Bypass", "Clean", "Auto", "AI"};
+  // Row: mode (전열 모드 / 바이패스 / 청정 / 자동 / AI)
+  static const char *modeMain[5] = {"전열 모드", "바이패스", "청정", "자동", "AI"};
+  static const char *modeEn[5] = {"Ventilation", "Bypass", "Clean", "Auto", "AI"};
   lv_obj_t *mode_card = make_choice_card(parent, 52, nullptr, airflow_focused(AIR_MODE));
-  for (int i = 0; i < 5; i++) make_choice(mode_card, tr(modeMain[i], modeEn[i]), i == s_data.ahu_mode, 0);
+  for (int i = 0; i < 5; i++)
+    make_choice(mode_card, tr(modeMain[i], modeEn[i]), i == s_data.ahu_mode, 0, rc_caps::modeAllowed((RC::UiMode)i));
 
   // Row: 전열 / 바이패스 방식 (only under those two) - 일반 / 양압 / 음압
   if (vent_picked()) {
     static const char *subMain[3] = {"일반", "양압", "음압"};
     static const char *subEn[3] = {"Normal", "Positive", "Negative"};
     const bool bp = s_data.ahu_mode == RC::UI_BYPASS;
-    lv_obj_t *sub = make_choice_card(parent, 48, bp ? tr("바이패스 방식", "Bypass type") : tr("전열 방식", "Vent type"),
+    lv_obj_t *sub = make_choice_card(parent, 48, bp ? tr("바이패스 방식", "Bypass type") : tr("전열 모드 방식", "Ventilation type"),
                                      airflow_focused(AIR_VENT));
     for (int i = 0; i < 3; i++) make_choice(sub, tr(subMain[i], subEn[i]), i == s_data.vent_sub, i);
   }
@@ -615,8 +624,8 @@ void make_step_key(lv_obj_t *parent, const char *glyph, bool active) {
   lv_obj_center(l);
 }
 
-// "PM 06:22 자동 정지 예약 / Auto Off at 18:22" - when the reservation will
-// act, from the current RTC time; falls back to "in H:MM" without a clock.
+// "0:10 후 가동 (03:00 PM)" / "Start after 0:10 (03:00 PM)"; no clock time
+// without the RTC.
 void reservation_info(char *buf, size_t n) {
   const int type = s_data.resv_type;
   if (type == 2) {
@@ -627,18 +636,16 @@ void reservation_info(char *buf, size_t n) {
     snprintf(buf, n, "%s", tr("예약 취소", "Cancel reservation"));
     return;
   }
-  const char *ko = type == 0 ? "자동 가동 예약" : "자동 정지 예약";
-  const char *en = type == 0 ? "Auto On" : "Auto Off";
-  if (!s_clockValid) {
-    if (ui_lang::en()) snprintf(buf, n, "%s in %d:%02d", en, s_data.resv_min / 60, s_data.resv_min % 60);
-    else snprintf(buf, n, "%s %d:%02d 후", ko, s_data.resv_min / 60, s_data.resv_min % 60);
-    return;
+  const int h = s_data.resv_min / 60, mi = s_data.resv_min % 60;
+  char at[16] = "";
+  if (s_clockValid) {
+    const int t = (s_clockH * 60 + s_clockM + s_data.resv_min) % (24 * 60);
+    char hm[12];
+    ui_format::clock(hm, sizeof(hm), t / 60, t % 60);
+    snprintf(at, sizeof(at), " (%s)", hm);
   }
-  const int at = (s_clockH * 60 + s_clockM + s_data.resv_min) % (24 * 60);
-  const int h24 = at / 60, m = at % 60;
-  const int h12 = h24 % 12 == 0 ? 12 : h24 % 12;
-  if (ui_lang::en()) snprintf(buf, n, "%s at %s %02d:%02d", en, h24 < 12 ? "AM" : "PM", h12, m);
-  else snprintf(buf, n, "%s %s %02d:%02d", ko, h24 < 12 ? "AM" : "PM", h12, m);
+  if (ui_lang::en()) snprintf(buf, n, "%s %d:%02d%s", type == 0 ? "Start after" : "Stop after", h, mi, at);
+  else snprintf(buf, n, "%d:%02d 후 %s%s", h, mi, type == 0 ? "가동" : "정지", at);
 }
 
 void build_week_panel(lv_obj_t *parent);
@@ -667,7 +674,20 @@ void build_schedule_panel(lv_obj_t *parent) {
     make_mode_option(type_row, tr(typeMain[i], typeEn[i]), "", i == s_data.resv_type);
   }
 
-  // Time stepper card: [-]  1:30 후  [+], with the "acts at" line below.
+  char info_buf[80];
+  reservation_info(info_buf, sizeof(info_buf));
+  if (!timed) {  // 취침 / 취소: no time to set, only what it does
+    lv_obj_t *info = make_card(parent, CARD_BG_ALT);
+    lv_obj_set_size(info, LV_PCT(100), 34);
+    lv_obj_set_flex_grow(info, 0);
+    lv_obj_set_style_radius(info, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_flex_flow(info, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(info, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    make_label(info, info_buf, &ui_font_xs, TEXT_SECONDARY);
+    return;
+  }
+
+  // Time stepper card: [-]  Start after 1:30  [+], with the clock time below.
   lv_obj_t *card = make_card(parent, CARD_BG);
   lv_obj_set_size(card, LV_PCT(100), 140);
   lv_obj_set_flex_grow(card, 0);
@@ -680,25 +700,28 @@ void build_schedule_panel(lv_obj_t *parent) {
   lv_obj_t *stepper = make_row(card, LV_PCT(100), 80, 0);
   lv_obj_set_flex_align(stepper, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
   lv_obj_set_style_pad_hor(stepper, 24, 0);
-  make_step_key(stepper, "-", timed);
+  make_step_key(stepper, "-", true);
 
   lv_obj_t *value = make_row(stepper, LV_SIZE_CONTENT, LV_SIZE_CONTENT, 10);
   lv_obj_set_flex_align(value, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_END);
   char time_buf[16];
-  if (timed) snprintf(time_buf, sizeof(time_buf), "%d:%02d", s_data.resv_min / 60, s_data.resv_min % 60);
-  else snprintf(time_buf, sizeof(time_buf), "--:--");
-  make_label(value, time_buf, &ui_font_xxl, timed ? TEXT_PRIMARY : TEXT_DIM);
-  make_label(value, tr("후", "later"), &ui_font_md, timed ? TEXT_SECONDARY : TEXT_DIM);
+  snprintf(time_buf, sizeof(time_buf), "%d:%02d", s_data.resv_min / 60, s_data.resv_min % 60);
+  const bool start = s_data.resv_type == 0;
+  if (ui_lang::en()) {  // "Start after 0:10"
+    make_label(value, "After", &ui_font_md, TEXT_SECONDARY);
+    make_label(value, time_buf, &ui_font_xxl, TEXT_PRIMARY);
+  } else {  // "0:10 후 가동"
+    make_label(value, time_buf, &ui_font_xxl, TEXT_PRIMARY);
+    make_label(value, start ? "후 가동" : "후 정지", &ui_font_md, TEXT_SECONDARY);
+  }
 
-  make_step_key(stepper, "+", timed);
+  make_step_key(stepper, "+", true);
 
   lv_obj_t *info = make_card(card, CARD_BG_ALT);
   lv_obj_set_size(info, LV_PCT(100), 34);
   lv_obj_set_style_radius(info, LV_RADIUS_CIRCLE, 0);
   lv_obj_set_flex_flow(info, LV_FLEX_FLOW_ROW);
   lv_obj_set_flex_align(info, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-  char info_buf[80];
-  reservation_info(info_buf, sizeof(info_buf));
   make_label(info, info_buf, &ui_font_xs, TEXT_SECONDARY);
 
   build_ahu_status_strip(parent);
@@ -754,7 +777,7 @@ void build_week_list(lv_obj_t *parent) {
     make_label(card, buf, &ui_font_md, TEXT_DIM);
     make_status_chip(card, e.enabled ? tr("사용", "On") : tr("안 함", "Off"), e.enabled ? ACCENT_CYAN : TEXT_DIM);
     const uint32_t col = e.enabled ? TEXT_PRIMARY : TEXT_DIM;
-    snprintf(buf, sizeof(buf), "%02u:%02u", e.hour, e.minute);
+    ui_format::clock(buf, sizeof(buf), e.hour, e.minute);
     make_label(card, buf, &ui_font_md, col);
     week_days_text(e.days, buf, sizeof(buf));
     make_label(card, buf, &ui_font_xs, col);
@@ -782,7 +805,7 @@ void build_week_editor(lv_obj_t *parent) {
   week_row(parent, 0, tr("사용", "Use"), e.enabled ? tr("사용", "On") : tr("안 함", "Off"));
   week_days_text(e.days, buf, sizeof(buf));
   week_row(parent, 1, tr("요일", "Days"), buf);
-  snprintf(buf, sizeof(buf), "%02u", e.hour);
+  snprintf(buf, sizeof(buf), "%02d %s", ui_format::hour12(e.hour), ui_format::ampm(e.hour));
   week_row(parent, 2, tr("시", "Hour"), buf);
   snprintf(buf, sizeof(buf), "%02u", e.minute);
   week_row(parent, 3, tr("분", "Minute"), buf);
@@ -832,7 +855,7 @@ void week_close(bool save) {
   s_panel_row = idx + 1;  // back on that entry in the list
 }
 
-// ---- Filter status section (per the reference mockup) -----------------
+// ---- Filter status section ----------------------------------------------
 
 // Small outlined status chip (e.g. "정상"/Normal) - distinct from the
 // solid glowing PILL used for selected options elsewhere.
@@ -955,12 +978,12 @@ void build_filter_panel(lv_obj_t *parent) {
   lv_obj_t *reset_row = make_row(reset_btn, LV_SIZE_CONTENT, LV_SIZE_CONTENT, 8);
   ui_icons::refresh(reset_row, 20, c(TEXT_PRIMARY));
   char reset_buf[48];
-  if (ui_lang::en()) snprintf(reset_buf, sizeof(reset_buf), "Filter RESET - initial %d h", init * 100);
+  if (ui_lang::en()) snprintf(reset_buf, sizeof(reset_buf), "Press ok to reset - (Default %d h)", init * 100);
   else snprintf(reset_buf, sizeof(reset_buf), "필터 초기화 - 초기값 %d 시간", init * 100);
   make_label(reset_row, reset_buf, &ui_font_sm, TEXT_PRIMARY);
 }
 
-// ---- Wi-Fi section (per the reference mockup) --------------------------
+// ---- Wi-Fi section ------------------------------------------------------
 
 lv_obj_t *make_action_button(lv_obj_t *parent, lv_obj_t *(*icon_fn)(lv_obj_t *, lv_coord_t, lv_color_t),
                               const char *main_text, const char *sub_text) {
@@ -1103,15 +1126,15 @@ void build_wifi_qr(lv_obj_t *parent) {
   lv_obj_set_style_pad_row(info, 8, 0);
 
   make_wrap_label(info, tr("스마트폰으로 연결", "Connect with your phone"), &ui_font_md, TEXT_PRIMARY);
-  make_wrap_label(info, tr("1. 휴대폰 카메라로 QR 코드를 스캔하세요", "1. Scan the QR code with the phone camera"),
+  make_wrap_label(info, tr("1. 휴대폰 카메라로 QR 코드를 스캔하세요", "1. Scan the QR code with your phone camera"),
                   &ui_font_xs, TEXT_SECONDARY);
   make_wrap_label(info,
                   tr("2. 열린 페이지에서 Wi-Fi 를 선택하고 비밀번호를 입력하세요",
-                     "2. On the page that opens, pick your Wi-Fi and enter the password"),
+                     "2. Once the page opens, select your Wi-Fi network and enter the password"),
                   &ui_font_xs, TEXT_SECONDARY);
   make_wrap_label(info, tr("페이지가 안 열리면 브라우저에서 " WIFI_AP_IP " 접속",
-                           "If no page opens, browse to " WIFI_AP_IP),
-                  &ui_font_xs, TEXT_DIM);
+                            "If the page doesn't open, open your browser and go to " WIFI_AP_IP),
+                    &ui_font_xs, TEXT_DIM);
 
   char buf[64];
   snprintf(buf, sizeof(buf), "%s %s", tr("네트워크:", "Network:"), s_wifi.apSsid);
@@ -1586,7 +1609,7 @@ void build_clock_panel(lv_obj_t *parent) {
   snprintf(yb, sizeof(yb), "%d", y);
   snprintf(mb, sizeof(mb), "%02d", mo);
   snprintf(db, sizeof(db), "%02d", d);
-  snprintf(hb, sizeof(hb), "%02d", h);
+  snprintf(hb, sizeof(hb), "%02d", ui_format::hour12(h));
   snprintf(mib, sizeof(mib), "%02d", mi);
 
   lv_obj_t *date_card = make_card(parent, CARD_BG);
@@ -1616,7 +1639,7 @@ void build_clock_panel(lv_obj_t *parent) {
   make_clock_field(time_row, 4, mib);
   make_label(time_row, h < 12 ? "AM" : "PM", &ui_font_md, TEXT_SECONDARY);
 
-  make_label(parent, tr("* ▲▼ 변경  ◀▶ 이동  OK 저장", "* Up/Down change, Left/Right move, OK save"),
+  make_label(parent, tr("* ▲▼ 변경  ◀▶ 이동  OK 저장", "* ▲▼ Change  ◀▶ Move  OK Save"),
              &ui_font_xs, TEXT_DIM);
 }
 
@@ -1650,7 +1673,6 @@ void build_language_panel(lv_obj_t *parent) {
 
 const char *s_acMsg = nullptr;   // result line on the AC pages
 uint32_t s_acMsgColor = TEXT_SECONDARY;
-bool s_aimTestRan = false;       // 통신 테스트 started from the engineer page
 
 using ui_ac_text::kModeKo;
 using ui_ac_text::kModeEn;
@@ -1812,7 +1834,7 @@ void build_ac_panel(lv_obj_t *parent) {
     }
   }
   if (!s_in_panel)
-    make_label(parent, tr("* OK = 변경, 저장하면 에어컨으로 전송", "* OK = edit, saved values are sent to the A/C"),
+    make_label(parent, tr("* OK = 변경, 저장하면 에어컨으로 전송", "* OK = Edit, saved values are sent to the A/C"),
                &ui_font_xs, TEXT_DIM);
 }
 
@@ -1896,152 +1918,57 @@ void build_filter_tabs(lv_obj_t *parent) {
 }
 
 // ---- 기기 설정 > 삼성 연동 ----
-// Rows: 연동 모드, 주소, 리모컨 사용, 부저, 통신 테스트, 에러 이력 삭제.
-// OK saves rows 0-3 and leaves; OK on rows 4 / 5 runs that action.
-constexpr int kAimRows = 6;
-constexpr int kAimRowTest = 4;
-constexpr int kAimRowClear = 5;
-
-void aim_seed() {
-  AcController &c = AcController::instance();
-  const aim::AcState a = c.snapshot();
-  s_data.aim_mode = (int)c.linkMode();
-  s_data.aim_addr = c.address();
-  s_data.aim_remote = a.dataShown() ? a.remoteAllowed() : 1;
-  s_data.aim_buzzer_touched = false;
-}
-
-void aim_row_card(lv_obj_t *parent, int row, const char *title, const char *value) {
-  lv_obj_t *card = make_card(parent, CARD_BG);
-  lv_obj_set_size(card, LV_PCT(100), 38);
-  lv_obj_set_flex_grow(card, 0);
-  lv_obj_set_style_pad_hor(card, 12, 0);
-  lv_obj_set_flex_flow(card, LV_FLEX_FLOW_ROW);
-  lv_obj_set_flex_align(card, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-  const bool f = s_in_panel && s_panel_row == row;
-  apply_focus_frame(card, f);
-  make_label(card, title, &ui_font_xs, TEXT_PRIMARY);
-  if (value) {
-    char buf[48];
-    snprintf(buf, sizeof(buf), (f && row < kAimRowTest) ? "<  %s  >" : "%s", value);
-    make_label(card, buf, &ui_font_xs, f ? PILL_TEXT : TEXT_SECONDARY);
-  }
-}
+// Fixed behaviour, nothing to set: link mode AUTO, the AIM address found by the
+// scan, handheld remote always allowed (AcController). The page only shows the
+// link state and the error history; its one row clears that history (OK).
+constexpr int kAimRows = 1;
+constexpr int kAimRowClear = 0;
 
 void build_engineer_aim_panel(lv_obj_t *parent) {
   AcController &c = AcController::instance();
   const aim::AcState a = c.snapshot();
-  if (!s_in_panel) aim_seed();
 
-  lv_obj_t *cols = make_row(parent, LV_PCT(100), LV_PCT(100), 10);
-  lv_obj_set_flex_grow(cols, 1);
-  lv_obj_set_flex_align(cols, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
-
-  lv_obj_t *left = make_plain(cols);
-  lv_obj_set_size(left, 250, LV_PCT(100));
-  lv_obj_set_flex_flow(left, LV_FLEX_FLOW_COLUMN);
-  lv_obj_set_style_pad_row(left, 6, 0);
-  static const char *modeKo[3] = {"끄기", "켜기", "자동"};
-  static const char *modeEn[3] = {"OFF", "ON", "AUTO"};
-  char addr[8];
-  snprintf(addr, sizeof(addr), "%d", s_data.aim_addr);
-  aim_row_card(left, 0, tr("연동 모드", "Link mode"), tr(modeKo[s_data.aim_mode], modeEn[s_data.aim_mode]));
-  aim_row_card(left, 1, tr("주소 (AIM 다이얼)", "Address (AIM dial)"), addr);
-  aim_row_card(left, 2, tr("리모컨 사용", "Handheld remote"),
-               s_data.aim_remote ? tr("허용", "Allowed") : tr("금지", "Blocked"));
-  aim_row_card(left, 3, tr("에어컨 부저", "A/C buzzer"),
-               !s_data.aim_buzzer_touched ? "-" : (s_data.aim_buzzer ? tr("켜기", "On") : tr("끄기", "Off")));
-  aim_row_card(left, kAimRowTest, tr("통신 테스트", "Comm test"), c.testBusy() ? tr("진행 중...", "Running...") : nullptr);
-  aim_row_card(left, kAimRowClear, tr("에러 이력 삭제", "Clear error history"), nullptr);
-
-  // Right: live status, recent errors, last test result.
-  lv_obj_t *info = make_card(cols, CARD_BG);
+  lv_obj_t *info = make_card(parent, CARD_BG);
   lv_obj_set_size(info, LV_PCT(100), LV_PCT(100));
   lv_obj_set_flex_grow(info, 1);
-  lv_obj_set_style_pad_all(info, 10, 0);
+  lv_obj_set_style_pad_all(info, 12, 0);
   lv_obj_set_flex_flow(info, LV_FLEX_FLOW_COLUMN);
-  lv_obj_set_style_pad_row(info, 3, 0);
+  lv_obj_set_style_pad_row(info, 4, 0);
   char buf[64];
   snprintf(buf, sizeof(buf), "%s: %s", tr("상태", "Status"), ac_link_text(a));
   make_label(info, buf, &ui_font_xs, a.controllable() ? GOOD : WARN);
   if (a.dataShown()) {
-    snprintf(buf, sizeof(buf), "%s %u · %s 0x%02X (%s)", tr("주소", "Addr"), c.address(), tr("기종", "Type"),
-             a.unitType(), a.unitIsErv() ? "ERV" : tr("에어컨", "A/C"));
-    make_label(info, buf, &ui_font_xs, TEXT_SECONDARY);
     if (a.errorCode()) snprintf(buf, sizeof(buf), "%s: E%u", tr("에러", "Error"), a.errorCode());
     else snprintf(buf, sizeof(buf), "%s: %s", tr("에러", "Error"), tr("없음", "None"));
     make_label(info, buf, &ui_font_xs, a.errorCode() ? DANGER : TEXT_SECONDARY);
   }
   AcErrorRecord hist[4];
   const int nh = c.errorHistory(hist, 4);
-  make_label(info, tr("최근 에러", "Recent errors"), &ui_font_xs, TEXT_DIM);
+  make_label(info, tr("에러 이력", "Error history"), &ui_font_sm, TEXT_SECONDARY);
   if (!nh) make_label(info, "  -", &ui_font_xs, TEXT_DIM);
   for (int i = 0; i < nh; i++) {
     if (hist[i].epoch) {
       const time_t t = (time_t)hist[i].epoch;
       struct tm tmv;
       localtime_r(&t, &tmv);
-      snprintf(buf, sizeof(buf), "  E%u  %02d/%02d %02d:%02d", hist[i].code, tmv.tm_mon + 1, tmv.tm_mday,
-               tmv.tm_hour, tmv.tm_min);
+      char hm[12];
+      ui_format::clock(hm, sizeof(hm), tmv.tm_hour, tmv.tm_min);
+      snprintf(buf, sizeof(buf), "  E%u  %02d/%02d %s", hist[i].code, tmv.tm_mon + 1, tmv.tm_mday, hm);
     } else {
       snprintf(buf, sizeof(buf), "  E%u", hist[i].code);
     }
     make_label(info, buf, &ui_font_xs, TEXT_SECONDARY);
   }
-  if (s_aimTestRan && !c.testBusy()) {
-    aim::TestRow rows[aim::REG_COUNT];
-    c.testRows(rows);
-    int ok = 0;
-    char bad[48] = "";
-    for (int i = 0; i < aim::REG_COUNT; i++) {
-      if (rows[i].status == modbus::Status::Ok) {
-        ok++;
-      } else if (strlen(bad) < sizeof(bad) - 4) {
-        char x[6];
-        snprintf(x, sizeof(x), "%s%d", bad[0] ? "," : "", i);
-        strcat(bad, x);
-      }
-    }
-    snprintf(buf, sizeof(buf), "%s: %d/%d OK", tr("통신 테스트", "Comm test"), ok, aim::REG_COUNT);
-    make_label(info, buf, &ui_font_xs, ok == aim::REG_COUNT ? GOOD : WARN);
-    if (bad[0]) {
-      snprintf(buf, sizeof(buf), "  %s reg %s", tr("실패", "Failed"), bad);
-      make_label(info, buf, &ui_font_xs, TEXT_SECONDARY);
-    }
-  }
+
+  // the one row: clear the history (OK)
+  lv_obj_t *clr = make_card(info, CARD_BG_ALT);
+  lv_obj_set_size(clr, LV_PCT(100), 38);
+  lv_obj_set_style_pad_hor(clr, 12, 0);
+  lv_obj_set_flex_flow(clr, LV_FLEX_FLOW_ROW);
+  lv_obj_set_flex_align(clr, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+  apply_focus_frame(clr, s_in_panel && s_panel_row == kAimRowClear);
+  make_label(clr, tr("에러 이력 삭제", "Clear error history"), &ui_font_xs, TEXT_PRIMARY);
   if (s_acMsg) make_label(info, s_acMsg, &ui_font_xs, s_acMsgColor);
-}
-
-void aim_adjust(int delta) {
-  switch (s_panel_row) {
-    case 0: s_data.aim_mode = wrap(s_data.aim_mode + delta, 3); break;
-    case 1:
-      s_data.aim_addr = wrap(s_data.aim_addr - AIM_ADDR_MIN + delta, AIM_ADDR_MAX - AIM_ADDR_MIN + 1) + AIM_ADDR_MIN;
-      break;
-    case 2: s_data.aim_remote = !s_data.aim_remote; break;
-    case 3:
-      if (s_data.aim_buzzer_touched) s_data.aim_buzzer = !s_data.aim_buzzer;
-      s_data.aim_buzzer_touched = true;
-      break;
-    default: break;
-  }
-}
-
-void aim_save() {
-  AcController &c = AcController::instance();
-  bool bad = false;
-  if (s_data.aim_addr != c.address()) c.setAddress((uint8_t)s_data.aim_addr);
-  if (s_data.aim_remote != s_snap.aim_remote) {
-    const aim::Result r = c.setRemoteAllowed(s_data.aim_remote);
-    if (r != aim::Result::Ok && r != aim::Result::Unchanged) bad = true;
-  }
-  if (s_data.aim_buzzer_touched) {
-    const aim::Result r = c.setBuzzer(s_data.aim_buzzer);
-    if (r != aim::Result::Ok && r != aim::Result::Unchanged) bad = true;
-  }
-  if (s_data.aim_mode != (int)c.linkMode()) c.setLinkMode((AcController::LinkMode)s_data.aim_mode);
-  if (bad) ac_msg(tr("에어컨 미연결: 리모컨/부저 미전송", "A/C not connected: remote/buzzer not sent"), WARN);
-  else ac_msg(tr("저장됨", "Saved"), GOOD);
 }
 
 // ---- Placeholder sections (not yet designed) --------------------------
@@ -2087,7 +2014,7 @@ void build_engineer_portal_panel(lv_obj_t *parent) {
   make_label(card, "PIN", &ui_font_md, TEXT_SECONDARY);
   make_pin_boxes(card, s_pinDigit, s_pinPos, true);
   if (s_pinWrong) make_label(card, tr("PIN 실패", "Wrong PIN"), &ui_font_sm, DANGER);
-  else make_label(card, tr("* ▲▼ 변경  ◀▶ 이동  OK 확인", "* Up/Down change, Left/Right move, OK"),
+  else make_label(card, tr("* ▲▼ 변경  ◀▶ 이동  OK 확인", "* ▲▼ Change  ◀▶ Move  OK Confirm"),
                   &ui_font_xs, TEXT_DIM);
 }
 
@@ -2107,14 +2034,48 @@ void build_engineer_pin_panel(lv_obj_t *parent) {
   make_pin_boxes(card, digits, s_panel_row, s_in_panel);
 
   if (s_in_panel) {
-    make_label(card, tr("* ▲▼ 변경  ◀▶ 이동  OK 저장", "* Up/Down change, Left/Right move, OK save"),
+    make_label(card, tr("* ▲▼ 변경  ◀▶ 이동  OK 저장", "* ▲▼ Change  ◀▶ Move  OK Save"),
                &ui_font_xs, TEXT_DIM);
   } else {
-    make_label(card, tr("OK = PIN 변경", "OK = change PIN"), &ui_font_xs, TEXT_DIM);
+    make_label(card, tr("OK = PIN 변경", "OK = Change PIN"), &ui_font_xs, TEXT_DIM);
   }
 }
 
-// "ID 설정 (RS-485 ID)" - fully designed, per the reference mockup.
+// ---- 기기 설정 > 기능 설정 ----
+// Rows: 바이패스, 청정 (있음 / 없음). OK saves. A missing mode is dim and
+// cannot be picked on 환기 설정 or the AC screen; 자동 ventilates instead of
+// cleaning.
+void build_engineer_caps_panel(lv_obj_t *parent) {
+  static const char *rowKo[2] = {"바이패스", "청정"};
+  static const char *rowEn[2] = {"Bypass", "Clean"};
+  const int val[2] = {s_data.cap_bypass, s_data.cap_clean};
+  for (int r = 0; r < 2; r++) {
+    lv_obj_t *card = make_choice_card(parent, 52, tr(rowKo[r], rowEn[r]), s_in_panel && s_panel_row == r);
+    make_choice(card, tr("있음", "Yes"), val[r] != 0, 0);
+    make_choice(card, tr("없음", "No"), val[r] == 0, 0);
+  }
+  lv_obj_t *note = make_card(parent, CARD_BG);
+  lv_obj_set_size(note, LV_PCT(100), LV_PCT(100));
+  lv_obj_set_flex_grow(note, 1);
+  lv_obj_set_style_pad_all(note, 14, 0);
+  lv_obj_set_flex_flow(note, LV_FLEX_FLOW_COLUMN);
+  lv_obj_set_style_pad_row(note, 6, 0);
+  make_label(note, tr("이 기기에 없는 모드를 없음으로 설정하세요.", "Disable unsupported modes.(set to No)"),
+             &ui_font_xs, TEXT_SECONDARY);
+  make_label(note, tr("없는 모드는 흐리게 표시되고 선택할 수 없습니다.", "Disabled modes are dimmed and unselectable."),
+             &ui_font_xs, TEXT_SECONDARY);
+  make_label(note, tr("청정이 없으면 자동 모드는 청정 대신 전열로 동작합니다.",
+                      "If clean is set to No, Auto mode will run ventilation only (not cleaning)."),
+             &ui_font_xs, TEXT_SECONDARY);
+}
+
+// Saves 기능 설정. A running mode the unit no longer has goes to 전열.
+void caps_save() {
+  rc_caps::set(s_data.cap_bypass != 0, s_data.cap_clean != 0);
+  if (!rc_caps::modeAllowed(s_rc.uiMode()) && s_rc.isRunning())
+    RcController::instance().setModeState("ventilation");
+}
+
 void build_engineer_id_panel(lv_obj_t *parent) {
   lv_obj_t *current = make_card(parent, CARD_BG);
   lv_obj_set_size(current, LV_PCT(100), 110);
@@ -2163,7 +2124,6 @@ void build_engineer_id_panel(lv_obj_t *parent) {
              &ui_font_xs, s_data.eng_id > RS485_ID_DOC_MAX && s_in_panel ? WARN : TEXT_DIM);
 }
 
-// "VSP 설정 (Motor VSP)" - fully designed, per the reference mockup.
 
 // One "[ 강 : 4.8 V ]"-style option: selected gets a cyan glow border and
 // a leading dot, unselected is a plain outlined box.
@@ -2193,41 +2153,6 @@ lv_obj_t *make_voltage_option(lv_obj_t *parent, const char *text, bool selected)
   return box;
 }
 
-// A fan's "강/중/약" voltage row inside its own labeled card. selected_idx
-// is 0=High/1=Mid/2=Low, or -1 for none selected (Exhaust in the mockup).
-// show_step_hint adds the "▲/▼" hint under the row (Supply only).
-void build_fan_voltage_card(lv_obj_t *parent, const char *header, int selected_idx, const char *high_text,
-                             const char *mid_text, const char *low_text, bool show_step_hint, bool focused) {
-  lv_obj_t *card = make_card(parent, CARD_BG);
-  lv_obj_set_size(card, LV_PCT(100), LV_SIZE_CONTENT);
-  lv_obj_set_flex_grow(card, 0);
-  lv_obj_set_style_pad_all(card, 10, 0);
-  lv_obj_set_flex_flow(card, LV_FLEX_FLOW_COLUMN);
-  lv_obj_set_flex_align(card, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-  lv_obj_set_style_pad_row(card, 6, 0);
-  apply_focus_frame(card, focused);
-
-  make_label(card, header, &ui_font_md, TEXT_SECONDARY);
-
-  lv_obj_t *row = make_row(card, LV_PCT(100), 44, 8);
-  make_voltage_option(row, high_text, selected_idx == 0);
-  make_voltage_option(row, mid_text, selected_idx == 1);
-  make_voltage_option(row, low_text, selected_idx == 2);
-
-  if (show_step_hint) {
-    lv_obj_t *hint = make_row(card, LV_SIZE_CONTENT, LV_SIZE_CONTENT, 3);
-    make_label(hint, LV_SYMBOL_UP, &lv_font_montserrat_14, ACCENT_CYAN);
-    make_label(hint, "/", &ui_font_xs, ACCENT_CYAN);
-    make_label(hint, LV_SYMBOL_DOWN, &lv_font_montserrat_14, ACCENT_CYAN);
-  }
-}
-
-// "[ 강 : 2.45 V ]" from a value in 0.05 V units (V x 20).
-void format_vsp(char *buf, size_t n, const char *level, int units) {
-  const int cv = units * 5;
-  snprintf(buf, n, "[ %s : %d.%02d V ]", level, cv / 100, cv % 100);
-}
-
 // VSP buffer in old RC order (see SettingsData::vsp).
 void vsp_from_state(int out[12]) {
   const uint8_t v[12] = {s_rc.vspExhaustL,   s_rc.vspExhaustM,   s_rc.vspExhaustH,
@@ -2245,9 +2170,13 @@ std::string vsp_volts(int units) {
   return b;
 }
 
-// Old RC VSP setting (SHR-L2 3.1): Left/Right steps through
-// [전열 배기] 약 중 강 -> [전열 급기] -> [바이패스 배기] -> [바이패스 급기],
-// Up/Down changes the selected value by 0.05 V, OK saves, Back cancels.
+// VSP setting (old RC SHR-L2 3.1), all 12 values in one table:
+//              약      중      강
+//   전열 배기    ...
+//   전열 급기    ...
+//   바이패스 배기 / 바이패스 급기
+// Rows are in old RC order, so Left/Right reads the table left to right, top
+// to bottom. Up/Down changes the selected value by 0.05 V, OK saves, Back cancels.
 void build_engineer_vsp_panel(lv_obj_t *parent) {
   int v[12];
   if (s_in_panel) {
@@ -2256,32 +2185,51 @@ void build_engineer_vsp_panel(lv_obj_t *parent) {
     vsp_from_state(v);
   }
   const int slot = s_in_panel ? s_data.vsp_slot : -1;
-  const bool bypass = slot >= 6;
-  const int exhGroup = bypass ? 2 : 0;
-  const int supGroup = bypass ? 3 : 1;
-  const char *tag = bypass ? tr(" [바이패스]", " [Bypass]") : tr(" [전열]", " [Heat Recovery]");
-  // selected_idx in build_fan_voltage_card: 0 = 강, 1 = 중, 2 = 약
-  const int supSel = (slot >= 0 && slot / 3 == supGroup) ? 2 - slot % 3 : -1;
-  const int exhSel = (slot >= 0 && slot / 3 == exhGroup) ? 2 - slot % 3 : -1;
-  const char *hi = tr("강", "High");
-  const char *mid = tr("중", "Mid");
-  const char *lo = tr("약", "Low");
 
-  char title[48], h[28], m[28], l[28];
-  snprintf(title, sizeof(title), "%s%s", tr("급기", "Supply Air"), tag);
-  make_label(parent, title, &ui_font_md, TEXT_PRIMARY);
-  format_vsp(h, sizeof(h), hi, v[supGroup * 3 + 2]);
-  format_vsp(m, sizeof(m), mid, v[supGroup * 3 + 1]);
-  format_vsp(l, sizeof(l), lo, v[supGroup * 3 + 0]);
-  build_fan_voltage_card(parent, tr("급기 팬", "Supply Fan"), supSel, h, m, l, supSel >= 0, supSel >= 0);
+  lv_obj_t *card = make_card(parent, CARD_BG);
+  lv_obj_set_size(card, LV_PCT(100), LV_SIZE_CONTENT);
+  lv_obj_set_flex_grow(card, 0);
+  lv_obj_set_style_pad_all(card, 12, 0);
+  lv_obj_set_flex_flow(card, LV_FLEX_FLOW_COLUMN);
+  lv_obj_set_style_pad_row(card, 6, 0);
+  apply_focus_frame(card, s_in_panel);
 
-  snprintf(title, sizeof(title), "%s%s", tr("배기", "Exhaust Air"), tag);
-  make_label(parent, title, &ui_font_md, TEXT_PRIMARY);
-  format_vsp(h, sizeof(h), hi, v[exhGroup * 3 + 2]);
-  format_vsp(m, sizeof(m), mid, v[exhGroup * 3 + 1]);
-  format_vsp(l, sizeof(l), lo, v[exhGroup * 3 + 0]);
-  build_fan_voltage_card(parent, tr("배기 팬", "Exhaust Fan"), exhSel, h, m, l, exhSel >= 0,
-                         exhSel >= 0);
+  constexpr lv_coord_t kNameW = 120;
+  lv_obj_t *head = make_row(card, LV_PCT(100), 22, 8);
+  lv_obj_t *corner = make_label(head, "", &ui_font_xs, TEXT_DIM);
+  lv_obj_set_width(corner, kNameW);
+  const char *lvl[3] = {tr("약", "Low"), tr("중", "Mid"), tr("강", "High")};
+  for (int i = 0; i < 3; i++) {
+    lv_obj_t *l = make_label(head, lvl[i], &ui_font_sm, TEXT_SECONDARY);
+    lv_obj_set_flex_grow(l, 1);
+    lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
+  }
+
+  // row r = group r of SettingsData::vsp (old RC order)
+  const char *name[4] = {tr("전열 배기", "Vent exhaust"), tr("전열 급기", "Vent supply"),
+                         tr("바이패스 배기", "BP exhaust"), tr("바이패스 급기", "BP supply")};
+  for (int r = 0; r < 4; r++) {
+    lv_obj_t *row = make_row(card, LV_PCT(100), 38, 8);
+    lv_obj_t *n = make_label(row, name[r], &ui_font_sm, TEXT_PRIMARY);
+    lv_obj_set_width(n, kNameW);
+    for (int k = 0; k < 3; k++) {  // 약, 중, 강
+      const int idx = r * 3 + k;
+      char buf[16];
+      ui_format::vsp(buf, sizeof(buf), v[idx]);
+      lv_obj_t *box = make_voltage_option(row, buf, idx == slot);
+      lv_obj_set_height(box, 38);
+      if (!RC::vspInLevel(k, v[idx]))  // outside 약 / 중 / 강 range (e.g. 약 below 2.15 V: fan does not turn)
+        lv_obj_set_style_text_color(lv_obj_get_child(lv_obj_get_child(box, 0), -1), c(WARN), 0);
+    }
+  }
+
+  if (s_in_panel) {
+    make_label(parent, tr("* ◀▶ 이동  ▲▼ 변경 (0.05 V)  OK 저장", "* ◀▶ Move  ▲▼ Change (0.05 V)  OK Save"),
+               &ui_font_xs, TEXT_DIM);
+  }
+  make_label(parent, tr("* 범위: 약 2.15~3.20 V · 중 3.25~4.30 V · 강 4.35~5.45 V",
+                        "* Range: Low 2.15~3.20 V · Mid 3.25~4.30 V · High 4.35~5.45 V"),
+             &ui_font_xs, TEXT_DIM);
 }
 
 void restyle_eng_menu_item(int idx) {
@@ -2315,6 +2263,7 @@ lv_obj_t *build_eng_menu_item(lv_obj_t *parent, int idx) {
 }
 
 void build_engineer_content_for(int idx) {
+  if (!s_in_panel) seed_live();  // preview = what is saved / runs now
   lv_obj_clean(s_contentPanel);
   switch (idx) {
     case 0:
@@ -2333,12 +2282,17 @@ void build_engineer_content_for(int idx) {
       build_engineer_aim_panel(s_contentPanel);
       set_footer();
       break;
+    case 4:
+      build_engineer_caps_panel(s_contentPanel);
+      set_footer();
+      break;
     default:
       break;
   }
 }
 
 void build_content_for(int idx) {
+  if (!s_in_panel) seed_live();  // preview = what runs now, not the last edit
   lv_obj_clean(s_contentPanel);
   switch (idx) {
     case 0:
@@ -2492,10 +2446,7 @@ void build_footer(lv_obj_t *parent) {
 // only happens on section changes, not every frame.
 void footer_add_sep() { make_label(s_footerBar, "|", &ui_font_xs, TEXT_DIM); }
 
-// The one shared "keycap" component every footer button hint uses - a
-// small bordered box around just the glyph (OK text, or a montserrat
-// arrow icon), per the reference mockup showing all three hints boxed
-// the same way, not just OK.
+// Footer key cap: a small bordered box around the key glyph (OK or an arrow).
 lv_obj_t *footer_make_key(lv_obj_t *parent, const char *glyph, const lv_font_t *font) {
   lv_obj_t *key = make_card(parent, CARD_BG_ALT);
   lv_obj_set_size(key, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
@@ -2577,10 +2528,8 @@ void set_footer() {
     footer_add_icons(LV_SYMBOL_LEFT LV_SYMBOL_RIGHT, tr("이동", "Move"));
     footer_add_sep();
     footer_add_icons(LV_SYMBOL_NEW_LINE, tr("취소", "Cancel"));
-  } else if (s_in_panel && s_mode == Mode::Engineer && s_engSelected == 3 && s_panel_row >= kAimRowTest) {
-    footer_add_ok(tr("실행", "Run"));
-    footer_add_sep();
-    footer_add_icons(LV_SYMBOL_UP LV_SYMBOL_DOWN, tr("이동", "Move"));
+  } else if (s_in_panel && s_mode == Mode::Engineer && s_engSelected == 3) {
+    footer_add_ok(tr("이력 삭제", "Clear"));
     footer_add_sep();
     footer_add_icons(LV_SYMBOL_NEW_LINE, tr("나가기", "Exit"));
   } else if (s_in_panel && s_mode == Mode::Outer && sel() == SEC_FILTER && s_filterTab == 1) {
@@ -2683,12 +2632,21 @@ lv_obj_t *create() {
 }
 
 void set_state(const RcDto &state) {
+  // PLC D5 arrives ~every 725 ms. Rebuilding the whole panel each time
+  // flickers the LCD. Skip when nothing the page shows has changed.
+  const bool same = s_rc.sameSettings(state) && s_rc.linkLost == state.linkLost;
   s_rc = state;
+  if (same) return;
   sync_menu();
-  // The Wi-Fi page shows no RC state; skip it so the QR code / keyboard are
-  // not rebuilt on every PLC frame.
   const bool wifiPage = s_mode == Mode::Outer && sel() == 2;
-  if (s_screen && lv_scr_act() == s_screen && !wifiPage) refresh_content();
+  if (s_screen && lv_scr_act() == s_screen && !wifiPage && !s_in_panel) refresh_content();
+}
+
+// Settings opened from a dashboard: state changes made meanwhile (dashboard
+// keys, the AC screen, the ERV) were not drawn here, so draw them now.
+void on_show() {
+  sync_menu();
+  if (!(s_mode == Mode::Outer && sel() == 2)) refresh_content();  // Wi-Fi page keeps its own view
 }
 
 void select_menu(int idx) {
@@ -2778,10 +2736,10 @@ void refresh_content() {
   }
 }
 
-void enter_panel() {
-  if (s_in_panel) return;
-  s_wifiView = WifiView::Main;
-  // Seed the local pick from the current RC state.
+// Copies the live state (RC, clock, language, AC, settings) into s_data for
+// the page shown. Outside a page the right side is a preview of what runs
+// now, so every redraw calls this; entering a page starts editing from it.
+void seed_live() {
   if (s_mode == Mode::Outer && sel() == 0) {
     // 양압 / 음압 are 전열 / 바이패스 sub-types on this page.
     const RC::UiMode um = s_rc.uiMode();
@@ -2792,12 +2750,6 @@ void enter_panel() {
                       : ((um == RC::UI_NEGATIVE || um == RC::UI_BP_NEGATIVE) ? 2 : 0);
     s_data.ahu_volume = s_rc.volume == 0 ? 1 : s_rc.volume;
     s_data.press_kind = s_rc.pressure == RC::PRESS_NEGATIVE ? RC::PRESS_NEGATIVE : RC::PRESS_POSITIVE;
-    s_wiz.open = false;
-  }
-  if (s_mode == Mode::Outer && sel() == 1) {
-    s_weekEdit = -1;
-    s_data.resv_type = 0;
-    s_data.resv_min = s_rc.startMin >= RC_RESERVE_STEP_MIN ? s_rc.startMin : 60;
   }
   if (s_mode == Mode::Outer && sel() == 3) {
     s_data.filter_init = s_rc.filterInit;
@@ -2820,18 +2772,33 @@ void enter_panel() {
   if (s_mode == Mode::Engineer && s_engSelected == 0) {
     s_data.eng_id = s_rc.deviceId == 0 ? 1 : s_rc.deviceId;
   }
-  if (s_mode == Mode::Engineer && s_engSelected == 1) {
-    vsp_from_state(s_data.vsp);
-    s_data.vsp_slot = 0;
-  }
-  if (s_mode == Mode::Engineer && s_engSelected == 2) {
-    s_data.pin = s_savedPin;
-  }
+  if (s_mode == Mode::Engineer && s_engSelected == 1) vsp_from_state(s_data.vsp);
+  if (s_mode == Mode::Engineer && s_engSelected == 2) s_data.pin = s_savedPin;
   if (s_mode == Mode::Outer && sel() == SEC_AC) ac_seed();
-  if (s_mode == Mode::Engineer && s_engSelected == 3) aim_seed();
+  if (s_mode == Mode::Engineer && s_engSelected == 4) {
+    s_data.cap_bypass = rc_caps::bypass();
+    s_data.cap_clean = rc_caps::clean();
+  }
+}
+
+void enter_panel() {
+  if (s_in_panel) return;
+  s_wifiView = WifiView::Main;
+  seed_live();  // edit from what runs now
+  if (s_mode == Mode::Outer && sel() == 0) s_wiz.open = false;
+  if (s_mode == Mode::Outer && sel() == 1) {
+    s_weekEdit = -1;
+    s_data.resv_type = 0;
+    s_data.resv_min = s_rc.startMin >= RC_RESERVE_STEP_MIN ? s_rc.startMin : 60;
+  }
+  if (s_mode == Mode::Engineer && s_engSelected == 1) s_data.vsp_slot = 0;
   s_acMsg = nullptr;
   s_ahuResultMsg = nullptr;
   snapshot_data();
+  // VSP: a value outside its 약 / 중 / 강 range moves into it (after the snapshot, so
+  // it counts as a change and OK saves it)
+  if (s_mode == Mode::Engineer && s_engSelected == 1)
+    for (int i = 0; i < 12; i++) s_data.vsp[i] = RC::clampVspLevel(i % 3, s_data.vsp[i]);
   s_in_panel = true;
   s_panel_row = 0;
   refresh_content();
@@ -2861,7 +2828,7 @@ void leave_panel(bool save) {
     if (s_mode == Mode::Engineer && s_engSelected == 2) {
       save_pin(s_data.pin);
     }
-    if (s_mode == Mode::Engineer && s_engSelected == 3) aim_save();
+    if (s_mode == Mode::Engineer && s_engSelected == 4) caps_save();
     if (s_mode == Mode::Outer && sel() == SEC_AC) ac_send();
     if (s_mode == Mode::Outer && sel() == 3 && !(s_acMenu && s_filterTab == 1)) {
       RcController::instance().setFilterInitial(s_data.filter_init);
@@ -2883,12 +2850,13 @@ int panel_row_count() {
     if (s_engSelected == 0) return 1;
     if (s_engSelected == 2) return 4;
     if (s_engSelected == 3) return kAimRows;
+    if (s_engSelected == 4) return 2;  // 기능 설정: bypass / clean
     return 2;
   }
   switch (sel()) {
     case 0: return airflow_row_count(); // mode [/ 전열 방식] / fan [/ re-run pressure setup]
     case 1:  // reservation: tab + timer type / time, or tab + 4 entries, or the entry editor
-      if (s_schedTab == 0) return 3;
+      if (s_schedTab == 0) return s_data.resv_type <= 1 ? 3 : 2;
       return s_weekEdit >= 0 ? kWeekFields : 1 + sched::kEntries;
     case 2: return 3; // wifi: pair / scan / disconnect
     case 3: return s_acMenu ? 2 : 1; // filter: [tabs /] reset
@@ -2911,7 +2879,10 @@ void panel_adjust(int delta) {
     if (s_engSelected == 0) {
       change_id(delta);
     } else if (s_engSelected == 3) {
-      aim_adjust(delta);
+      // nothing to adjust (삼성 연동: OK clears the error history)
+    } else if (s_engSelected == 4) {
+      int &v = s_panel_row == 0 ? s_data.cap_bypass : s_data.cap_clean;
+      v = !v;
     } else if (s_engSelected == 2) {
       int d[4] = {};
       digits_from_pin(s_data.pin, d);
@@ -2928,7 +2899,15 @@ void panel_adjust(int delta) {
     case 0:
       // Local pick only - nothing is sent until OK (see handle_ok()).
       switch (airflow_row(s_panel_row)) {
-        case AIR_MODE: s_data.ahu_mode = wrap(s_data.ahu_mode + delta, 5); break;
+        case AIR_MODE: {  // modes this unit does not have are skipped
+          int m = s_data.ahu_mode;
+          for (int i = 0; i < 5; i++) {
+            m = wrap(m + delta, 5);
+            if (rc_caps::modeAllowed((RC::UiMode)m)) break;
+          }
+          s_data.ahu_mode = m;
+          break;
+        }
         case AIR_VENT:
           s_data.vent_sub = wrap(s_data.vent_sub + delta, 3);
           if (s_data.vent_sub) s_data.press_kind = s_data.vent_sub;  // re-run row follows the pick
@@ -3001,8 +2980,7 @@ void panel_move_row(int delta) {
     // Up raises the value (delta -1 = Up key), 0.05 V per press, kept inside 0.5..5.5 V
     int &val = s_data.vsp[s_data.vsp_slot];
     val -= delta;
-    if (val <= RC::VSP_MIN) val = RC::VSP_MIN + 1;
-    if (val >= RC::VSP_MAX) val = RC::VSP_MAX - 1;
+    val = RC::clampVspLevel(s_data.vsp_slot % 3, val);  // slot % 3: 0 약, 1 중, 2 강
     refresh_content();
     return;
   }
@@ -3032,11 +3010,8 @@ void set_time(int year, int month, int day, int hour24, int minute) {
   s_clockH = hour24;
   s_clockM = minute;
   if (!s_breadcrumbTime) return;
-  int hour12 = hour24 % 12;
-  if (hour12 == 0) hour12 = 12;
   char buf[32];
-  snprintf(buf, sizeof(buf), "%04d/%02d/%02d %s %02d:%02d", year, month, day, hour24 < 12 ? "AM" : "PM", hour12,
-           minute);
+  ui_format::datetime(buf, sizeof(buf), year, month, day, hour24, minute);
   lv_label_set_text(s_breadcrumbTime, buf);
 }
 
@@ -3047,6 +3022,22 @@ void set_wifi_state(const WifiDto &state) {
   if (s_wifiView == WifiView::Qr && wasSetup && !state.setup) s_wifiView = WifiView::Main;
   if (s_breadcrumbWifi) lv_obj_set_style_opa(s_breadcrumbWifi, state.connected() ? LV_OPA_COVER : LV_OPA_40, 0);
   if (s_screen && lv_scr_act() == s_screen && s_mode == Mode::Outer && sel() == 2) refresh_content();
+}
+
+bool key_repeats(int dir) {
+  if (!s_in_panel) return false;
+  const bool upDown = dir == 0 || dir == 1;
+  if (s_mode == Mode::Engineer) {
+    if (s_engSelected == 0) return true;      // ID: every arrow steps it
+    if (s_engSelected == 1) return upDown;    // VSP value (Left/Right picks the slot)
+    return false;
+  }
+  if (sel() == 4) return upDown;              // clock
+  if (sel() == 1 && !upDown) {                // schedule
+    if (s_schedTab == 1) return s_weekEdit >= 0 && (s_panel_row == 2 || s_panel_row == 3);  // hour / minute
+    return s_panel_row == 2 && s_data.resv_type <= 1;  // timer minutes
+  }
+  return false;
 }
 
 void handle_up() {
@@ -3159,12 +3150,6 @@ void handle_ok() {
     if (s_mode == Mode::Outer && sel() == 1) {
       // Timer: OK sends from any row.
       fire_reservation();
-      return;
-    }
-    if (s_mode == Mode::Engineer && s_engSelected == 3 && s_panel_row == kAimRowTest) {
-      s_aimTestRan = AcController::instance().requestTest();
-      ac_msg(s_aimTestRan ? nullptr : tr("연동이 꺼져 있어 테스트 불가", "Link is off: no test"), WARN);
-      refresh_content();
       return;
     }
     if (s_mode == Mode::Engineer && s_engSelected == 3 && s_panel_row == kAimRowClear) {

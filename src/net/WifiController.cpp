@@ -29,10 +29,7 @@ private:
 	SemaphoreHandle_t m_m;
 };
 
-void copyStr(char* dst, size_t dstLen, const char* src) {
-	strncpy(dst, src, dstLen - 1);
-	dst[dstLen - 1] = '\0';
-}
+using WifiService::copyStr;
 
 WIFI::Fail failFromReason(uint8_t reason) {
 	switch( reason ) {

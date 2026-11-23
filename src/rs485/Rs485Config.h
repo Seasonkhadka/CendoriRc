@@ -33,6 +33,6 @@
 
 // ---- 제어 허용 ----
 #define RS485_ALLOW_CONTROL			1		// 1: E5 / E7 / C5 로 PC 가 상태 변경 가능
-#define RS485_LOG_FRAMES			1		// 1: 송수신 프레임 로그
+#define RS485_LOG_FRAMES			0		// 1: 송수신 프레임 로그 (매 초 B6 는 RGB DMA 를 굶김)
 
 #endif

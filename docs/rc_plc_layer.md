@@ -91,7 +91,7 @@ Only **E5 and E7 change settings**; everything else is display data.
 | D3 | bit7 bypass, bit6 heater, bit5 control flag, bit4 clean, bit3 auto, bit2 lock, bits1–0 fan |
 | D4 | 0, or hours (D2 = 6/7), or function bits (D2 = 8: exhaust, supply, dust, sleep) |
 
-Verified example: running, heat recovery, fan low → `B5 00 01 01 00 49`.
+Verified example: running, ventilation (전열), fan low → `B5 00 01 01 00 49`.
 
 **B6** – CO2 ÷ 20 (0–250), PM2.5, TVOC hi, TVOC lo
 **B7** – indoor temp + 20, PM10, bits (filter alarm, exhaust, supply, sleep), humidity 0–99
@@ -131,14 +131,14 @@ is rejected and returns `false`.
 2. The reply is built from the current state under the mutex (microseconds).
 3. `plc_protocol` transmits it and logs `"<HDR> TX: …"`.
 
-Reply priority after **D5**:
-
-1. Pending **C5** (exhaust fan first, then supply) – one per changed fan
-2. Pending **reservation time** B5 (D2 = 6/7, D4 = hours)
-3. Pending **function** B5 (D2 = 8)
-4. Normal **B5** (carries the control flag once after a local change)
+Reply after **D5**: the next queued user command (see below), else a normal **B5**.
 
 After **E5**: always a normal B5 reporting the state *after* the E5 was applied.
+
+User command frames (B5 with the control flag, C5, reservation-time / filter /
+function B5) wait in a queue and go out first, one per D5 reply, in the order the
+user made them. A command already waiting keeps its place and is built with the
+newest values when sent. Each one is logged as `<HDR> TX: … (queue n more)`.
 
 ### 4.4 Pressure modes (양압 / 음압, RC only)
 
@@ -199,7 +199,7 @@ difference itself (`src/rc/RcPressure.*`):
 | Function | Description |
 |---|---|
 | `RcDto()` / copy ctor / `operator=` | Construct with defaults; copy **every** field. |
-| `setDefaults()` | First-boot defaults: run, fan 1, heat recovery, everything else off, ID `DEFAULT_DEVICE_ID`. |
+| `setDefaults()` | First-boot defaults: run, fan 1, ventilation (전열), everything else off, ID `DEFAULT_DEVICE_ID`. |
 | `sameSettings(o)` | Compares user-setting fields only (change detection for NVS). |
 | `applyUiMode(m)` | Selects one of the five exclusive modes (ventilation, bypass, clean, auto, AI). Clears the other mode bits; fan, power, lock and heater are untouched. |
 | `uiMode()` | Current mode bits → UI mode (priority AI, bypass, clean, auto, ventilation). |
@@ -304,10 +304,6 @@ bool onPlcReplyDue(uint8_t header, uint8_t out[6]);   // fill the reply, false =
 | `RC_RESERVE_MAX_MIN` | 1440 | Max reservation (24 h) |
 | `RC_RESERVE_TX_UNIT_MIN` | 60 | Minutes per unit in B5 Data4 / E5 Data3 (60 = hours per protocol doc; 10 = old RC steps) |
 | `RC_SLEEP_FAN` | 1 | Fan while sleep is on |
-| `RC_AUTO_MIN_HOLD_MS` | 10000 | Minimum time between auto-result changes |
-| `RC_AUTO_NO_SENSOR_FAN` | 1 | Auto fan when neither CO2 nor PM has a sample |
-| `RC_AUTO_PM_USES_PM10` | 1 | Dust level = worse of PM2.5 and PM10 |
-| `RC_AUTO_CLEAN_SETS_CLEAN_BIT` | 1 | Auto clean sets the B5 clean bit |
 | `RC_SEND_FILTER_FRAME` | 1 | Send B5 Data2 = 5 on filter reset / initial value |
 | `RC_FILTER_INIT_DEFAULT_X100` / `MIN` / `MAX` | 30 / 1 / 99 | Filter initial value (×100 h) |
 
@@ -315,7 +311,7 @@ New controller methods: `setVspBypassSetting()`, `setFilterReset()`,
 `setFilterInitial()`; `setReservationState()` now takes minutes plus
 `"sleep"` and `"cancel"`. New `RcDto` helpers: `isRunning()`, `autoActive()`,
 `effectiveVolume()`, `effectiveClean()`. Reply priority after D5 is now
-C5 (heat-recovery exhaust, supply, bypass exhaust, supply) → reservation time
+C5 (ventilation exhaust, supply, bypass exhaust, supply) → reservation time
 → filter frame → function frame → normal B5. VSP values are stored in 0.05 V
 units (the PLC value itself). NVS blob version 3.
 
@@ -330,7 +326,7 @@ units (the PLC value itself). NVS blob version 3.
   hours, VSP (6 values), device ID.
 * Saved 2 s after the last change (from the UI or from MAIN via E5/E7/A6).
 * Loaded in `RcController::init()` before the first reply. Invalid / missing /
-  old-version data → first-boot defaults (run, fan 1, heat recovery, ID `0x00`).
+  old-version data → first-boot defaults (run, fan 1, ventilation (전열), ID `0x00`).
   The version bump means the first boot after upgrading starts from defaults.
 
 ---

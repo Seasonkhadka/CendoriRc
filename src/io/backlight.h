@@ -19,6 +19,10 @@ namespace backlight {
 
 void init(uint8_t pin, uint8_t ledc_channel = 0);
 void set(bool on);
+bool isOn();
+// Dim (about a quarter of the set brightness) while staying on; set() clears it.
+void setDim(bool dim);
+bool isDim();
 // 0-100. Lower further if the panel still blanks on PLC connect.
 void setBrightness(uint8_t percent);
 

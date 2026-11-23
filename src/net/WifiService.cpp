@@ -16,14 +16,14 @@ namespace {
 
 const char* TAG = "WIFI";
 
+} // namespace
+
+namespace WifiService {
+
 void copyStr(char* dst, size_t dstLen, const char* src) {
 	strncpy(dst, src, dstLen - 1);
 	dst[dstLen - 1] = '\0';
 }
-
-} // namespace
-
-namespace WifiService {
 
 bool init(esp_event_handler_t handler) {
 	ESP_ERROR_CHECK(esp_netif_init());

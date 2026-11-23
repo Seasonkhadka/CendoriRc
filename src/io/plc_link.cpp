@@ -21,6 +21,7 @@ namespace {
 constexpr int kPinTx = 19; // PLC-TX -> Q5 (must stay LOW while we only listen)
 constexpr int kPinRx = 20; // PLC-RX <- Q3
 constexpr uint32_t kBaud =2400;
+constexpr bool kLogEcho = false;
 
 // How long past the end of our own TX to keep treating ring bytes as our
 // own echo rather than real incoming data. Picked from the DIAG-probe
@@ -84,10 +85,10 @@ size_t dropRingThrough(int64_t cutoffUs, int64_t txEndUs, const uint8_t *expect,
     dropped++;
   }
   if (dropped == 0) {
-    printf("[PLC] TX echo: none\n");
+    if (kLogEcho) printf("[PLC] TX echo: none\n");
     return 0;
   }
-  printf("%s\n", line);
+  if (kLogEcho) printf("%s\n", line);
 
   bool match = false;
   if (expect != nullptr && expectN == 6 && dropped >= 6) {
@@ -106,7 +107,7 @@ size_t dropRingThrough(int64_t cutoffUs, int64_t txEndUs, const uint8_t *expect,
       }
     }
   }
-  printf("[PLC] ECHO %s\n", match ? "OK" : "MISMATCH");
+  if (kLogEcho) printf("[PLC] ECHO %s\n", match ? "OK" : "MISMATCH");
   return dropped;
 }
 

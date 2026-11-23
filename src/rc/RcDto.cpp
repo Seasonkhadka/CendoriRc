@@ -26,8 +26,6 @@ RcDto::RcDto() {
 	heat = false;
 	bathLink = false;
 	hoodLink = false;
-	autoVolume = 1;
-	autoClean = false;
 	pressBoost = false;
 	extTemp = 0;
 	extHumidity = 0;
@@ -80,8 +78,6 @@ RcDto& RcDto::operator=(const RcDto& other) {
 	vspBpSupplyL = other.vspBpSupplyL;
 	vspBpSupplyM = other.vspBpSupplyM;
 	vspBpSupplyH = other.vspBpSupplyH;
-	autoVolume = other.autoVolume;
-	autoClean = other.autoClean;
 	pressBoost = other.pressBoost;
 
 	errCode = other.errCode;
@@ -131,11 +127,11 @@ void RcDto::setDefaults() {
 	stopMin = 60;
 	filterInit = RC_FILTER_INIT_DEFAULT_X100;
 	// 기존 VSP 화면 표시값 (0.05V 단위, MAIN A6 수신 시 갱신)
-	vspExhaustL = 32;	// 1.60V
-	vspExhaustM = 60;	// 3.00V
+	vspExhaustL = 44;	// 2.20V  (RC::VSP_LEVEL_MIN/MAX 범위 안)
+	vspExhaustM = 80;	// 4.00V
 	vspExhaustH = 92;	// 4.60V
-	vspSupplyL = 36;	// 1.80V
-	vspSupplyM = 64;	// 3.20V
+	vspSupplyL = 46;	// 2.30V
+	vspSupplyM = 82;	// 4.10V
 	vspSupplyH = 96;	// 4.80V
 	vspBpExhaustL = vspExhaustL;
 	vspBpExhaustM = vspExhaustM;
@@ -314,12 +310,10 @@ uint8_t RcDto::effectiveVolume() const {
 	if( night ) return RC_SLEEP_FAN;
 	// 양압/음압: 전열 VSP 표 약풍 = 설정점, 중풍 = CO2 부스트 (RcController C5)
 	if( pressureActive() ) return pressBoost ? 2 : 1;
-	if( autoActive() ) return autoVolume;
 	return volume;
 }
 
 bool RcDto::effectiveClean() const {
-	if( autoActive() ) return RC_AUTO_CLEAN_SETS_CLEAN_BIT && autoClean;
 	return clean;
 }
 

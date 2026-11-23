@@ -17,6 +17,20 @@ namespace RC {
 	const uint8_t VSP_MIN = 10;		// 0.05V 단위 (= PLC 값, V x 20), 초과해야 유효 (0.5V)
 	const uint8_t VSP_MAX = 110;		// 0.05V 단위, 미만이어야 유효 (5.5V)
 
+	// 풍량별 VSP 설정 범위 (0.05V 단위, 양 끝 포함): 2.15~5.45V 를 3 등분.
+	// 약 2.15~3.20V, 중 3.25~4.30V, 강 4.35~5.45V. 약 하한 2.15V: 팬이 도는 최저
+	// 전압 (그 아래는 팬 정지 -> E3).
+	constexpr uint8_t VSP_LEVEL_MIN[3] = { 43, 65, 87 };	// 약, 중, 강
+	constexpr uint8_t VSP_LEVEL_MAX[3] = { 64, 86, 109 };
+	inline bool vspInLevel(int level, int units) {	// level 0 약, 1 중, 2 강
+		return units >= VSP_LEVEL_MIN[level] && units <= VSP_LEVEL_MAX[level];
+	}
+	inline int clampVspLevel(int level, int units) {
+		if( units < VSP_LEVEL_MIN[level] ) return VSP_LEVEL_MIN[level];
+		if( units > VSP_LEVEL_MAX[level] ) return VSP_LEVEL_MAX[level];
+		return units;
+	}
+
 	// 모드 열 (하나만 선택, 풍량/전원/잠금은 그대로)
 	// 양압 / 음압: RC 전용 (MAIN 에는 전열 또는 바이패스 + 급기/배기 VSP 차이, RcPressure)
 	// UI_POSITIVE / UI_NEGATIVE = 전열 경로, UI_BP_POSITIVE / UI_BP_NEGATIVE = 바이패스 경로
@@ -94,9 +108,6 @@ public:
 	uint8_t vspBpSupplyM;
 	uint8_t vspBpSupplyH;
 
-	// ---- 자동 모드 결과 (RC 계산, 저장 안 함) ----
-	uint8_t autoVolume;	// Table 4 풍량 (0: 정지)
-	bool autoClean;		// Table 4 청정 여부
 	bool pressBoost;		// 양압/음압 CO2 부스트 동작 중 (RC 계산, 저장 안 함)
 
 	// ---- MAIN 수신값 (표시 전용) ----
@@ -212,12 +223,13 @@ public:
 	bool filterReplaceDue() const;
 
 	/**
-	 * @brief 실제 송신 풍량: 취침 -> 약풍, 자동 -> autoVolume, 그 외 volume
+	 * @brief 실제 송신 풍량: 취침 -> 약풍, 양압/음압 -> 설정점/부스트, 그 외 volume
+	 *        (자동: MAIN 이 정한 풍량 = MAIN 이 보고한 volume)
 	 */
 	uint8_t effectiveVolume() const;
 
 	/**
-	 * @brief 실제 송신 청정 비트: 자동 -> autoClean, 그 외 clean
+	 * @brief 실제 송신 청정 비트 (= clean, 자동 중에는 MAIN 이 보고한 값)
 	 */
 	bool effectiveClean() const;
 
