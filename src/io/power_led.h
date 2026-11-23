@@ -17,12 +17,15 @@
 #define PWR_LED_LEVEL 63
 // Colour of the four RGB LEDs while on (0xRRGGBB, scales each channel).
 #define PWR_LED_RGB 0xFFFFFF
+// AI mode: RGB LEDs blue, white LED9 off (it would wash the blue out).
+#define PWR_LED_RGB_AI 0x0000FF
 
 namespace power_led {
 
 // On while the ERV runs (main.cpp uiRefresh). Only stores the wish; tick()
 // writes it.
-void setOn(bool on);
+// ai: AI mode colour (PWR_LED_RGB_AI, LED9 off) instead of PWR_LED_RGB + LED9.
+void setOn(bool on, bool ai = false);
 
 // Call every loop() (same task as the other I2C users of the main loop).
 void tick();

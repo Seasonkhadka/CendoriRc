@@ -35,7 +35,8 @@ constexpr Chan kChans[] = {
     {16, W},                    // LED9 white
 };
 
-bool s_want = false;
+// wanted / applied state: 0 off, 1 on (normal), 2 on (AI blue)
+int8_t s_want = 0;
 int8_t s_applied = -1;  // -1: chip not set up yet
 uint32_t s_lastTryMs = 0;
 bool s_tried = false;
@@ -63,8 +64,9 @@ bool wr(uint8_t reg, uint8_t val) {
 }
 
 uint8_t level(Col c) {
-  const uint32_t rgb = PWR_LED_RGB;
-  const uint32_t comp = c == R ? (rgb >> 16) & 0xFF : c == G ? (rgb >> 8) & 0xFF : c == B ? rgb & 0xFF : 0xFF;
+  const bool ai = s_want == 2;
+  const uint32_t rgb = ai ? PWR_LED_RGB_AI : PWR_LED_RGB;
+  const uint32_t comp = c == R ? (rgb >> 16) & 0xFF : c == G ? (rgb >> 8) & 0xFF : c == B ? rgb & 0xFF : ai ? 0 : 0xFF;
   return (uint8_t)((uint32_t)PWR_LED_LEVEL * comp / 255);
 }
 
@@ -82,14 +84,14 @@ bool setup() {
 
 }  // namespace
 
-void setOn(bool on) { s_want = on; }
+void setOn(bool on, bool ai) { s_want = on ? (ai ? 2 : 1) : 0; }
 
 void tick() {
   if (!s_scanned) {
     s_scanned = true;
     scan();
   }
-  if (s_applied == (int8_t)s_want) return;
+  if (s_applied == s_want) return;
   const uint32_t now = millis();
   if (s_tried && now - s_lastTryMs < 1000) return;  // failed write: retry each 1 s
   s_tried = true;
@@ -97,9 +99,9 @@ void tick() {
   // Set up again every time: the chip resets its registers on +5V UVLO.
   const bool ok = setup() && (!s_want || wr(kDevCon, kDevConOn));
   if (ok) {
-    s_applied = (int8_t)s_want;
+    s_applied = s_want;
     printf("[LED] power key light %s, read back: 01h=%02X 04h=%02X 05h=%02X 37h=%02X 39h=%02X\n",
-           s_want ? "on" : "off", rd(kDevCon), rd(kChnEn1), rd(kChnEn2), rd(0x37), rd(0x39));
+           s_want == 2 ? "on (AI blue)" : s_want ? "on" : "off", rd(kDevCon), rd(kChnEn1), rd(kChnEn2), rd(0x37), rd(0x39));
   } else if (s_applied == -1) {
     printf("[LED] MP3326 (0x30) not answering\n");
     s_applied = -2;  // keep retrying quietly
