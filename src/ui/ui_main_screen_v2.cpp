@@ -172,6 +172,7 @@ void build_trend_card(lv_obj_t *parent) {
     lv_obj_set_style_bg_color(col, c(AQI_NONE), 0);
     lv_obj_set_style_bg_grad_color(col, c(CARD_BG), 0);
     lv_obj_set_style_bg_grad_dir(col, LV_GRAD_DIR_VER, 0);
+    lv_obj_set_style_bg_dither_mode(col, LV_DITHER_ORDERED, 0);  // no RGB565 banding
   }
 
   // The stroke line itself, drawn as short segments on top of the fill.

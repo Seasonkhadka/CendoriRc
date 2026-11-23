@@ -306,6 +306,7 @@ void build_fan_row(lv_obj_t *card, lv_coord_t y, lv_coord_t h) {
       lv_obj_set_style_bg_color(bar, c(BAR_FROM), LV_PART_INDICATOR);
       lv_obj_set_style_bg_grad_color(bar, c(BAR_TO), LV_PART_INDICATOR);
       lv_obj_set_style_bg_grad_dir(bar, LV_GRAD_DIR_HOR, LV_PART_INDICATOR);
+      lv_obj_set_style_bg_dither_mode(bar, LV_DITHER_ORDERED, LV_PART_INDICATOR);  // no RGB565 banding
       lv_obj_set_style_bg_opa(bar, LV_OPA_TRANSP, LV_PART_INDICATOR);
       s_fanZone[f][z] = bar;
     }
