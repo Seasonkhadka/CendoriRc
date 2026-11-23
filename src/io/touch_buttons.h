@@ -37,4 +37,9 @@ bool isPressed(Button b);
 // Registers a callback fired once per button on the press edge.
 void onPress(Callback cb);
 
+// Power key LED (LED8, white, on the touch IC's D8 pin). on: D8 in LED drive
+// mode at full duty. off: D8 back to parallel output, so the LED only lights
+// while the power key is touched. Applied by poll() (same task as the reads).
+void setPowerLed(bool on);
+
 } // namespace touch
