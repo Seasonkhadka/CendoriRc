@@ -15,8 +15,8 @@
 // Analog dimming code 0..63 per channel. 63 = the full current set by R73
 // (schematic: ILED(mA) = 500 / Riset(kohm) = 5 mA with 100k).
 #define PWR_LED_LEVEL 63
-// Colour of the four RGB LEDs while on (0xRRGGBB, scales each channel).
-#define PWR_LED_RGB 0xFFFFFF
+// Colour of the five RGB LEDs while on (0xRRGGBB, scales each channel): red.
+#define PWR_LED_RGB 0xFF0000
 // AI mode: RGB LEDs blue, white LED9 off (it would wash the blue out).
 #define PWR_LED_RGB_AI 0x0000FF
 
