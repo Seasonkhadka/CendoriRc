@@ -36,7 +36,7 @@ constexpr Chan kChans[] = {
     {16, W},                    // LED9 white
 };
 
-// wanted / applied state: 0 off, 1 on (normal), 2 on (AI blue)
+// wanted / applied state: 0 off, 1 on (normal), 2 on (AI yellow)
 int8_t s_want = 0;
 int8_t s_applied = -1;  // -1: chip not set up yet
 uint32_t s_lastTryMs = 0;
@@ -102,7 +102,7 @@ void tick() {
   if (ok) {
     s_applied = s_want;
     printf("[LED] power key light %s, read back: 01h=%02X 04h=%02X 05h=%02X 37h=%02X 39h=%02X\n",
-           s_want == 2 ? "on (AI blue)" : s_want ? "on" : "off", rd(kDevCon), rd(kChnEn1), rd(kChnEn2), rd(0x37), rd(0x39));
+           s_want == 2 ? "on (AI yellow)" : s_want ? "on" : "off", rd(kDevCon), rd(kChnEn1), rd(kChnEn2), rd(0x37), rd(0x39));
   } else if (s_applied == -1) {
     printf("[LED] MP3326 (0x30) not answering\n");
     s_applied = -2;  // keep retrying quietly

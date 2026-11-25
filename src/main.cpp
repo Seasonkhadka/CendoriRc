@@ -327,9 +327,8 @@ static void uiRefresh(const RcDto &rc) {
   ui_main_screen_v2::set_lock(rc.ahuLock);
   ui_main_screen_v3::set_lock(rc.ahuLock);
   ui_main_screen_v3::set_heater(rc.heater, rc.heaterRunning);
-  // power key light: on while the ERV runs, blue in AI mode
+  // power key light: red while the ERV runs, yellow in AI mode
   power_led::setOn(rc.isRunning(), rc.uiMode() == RC::UI_AI);
-  touch::setPowerLed(rc.isRunning());  // LED8 (touch IC D8): on while the ERV runs, AI mode too
 
   // Fire alarm (E5 function bit): full-screen red overlay, screen woken up.
   {

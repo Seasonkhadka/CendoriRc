@@ -17,8 +17,8 @@
 #define PWR_LED_LEVEL 63
 // Colour of the five RGB LEDs while on (0xRRGGBB, scales each channel): red.
 #define PWR_LED_RGB 0xFF0000
-// AI mode: RGB LEDs blue, white LED9 off (it would wash the blue out).
-#define PWR_LED_RGB_AI 0x0000FF
+// AI mode: RGB LEDs yellow (red + green), white LED9 off (it would wash the yellow out).
+#define PWR_LED_RGB_AI 0xFFFF00
 
 namespace power_led {
 
