@@ -330,7 +330,7 @@ static void uiRefresh(const RcDto &rc) {
   // power key light: red while the ERV runs, yellow in AI mode
   power_led::setOn(rc.isRunning(), rc.uiMode() == RC::UI_AI);
 
-  // Fire alarm (E5 function bit): full-screen red overlay, screen woken up.
+  // Fire alarm (E5 function bit): alarm popup over the current screen, screen woken up.
   {
     static bool s_fire = false;
     if (rc.fireAlarm && !s_fire) backlight::set(true);
