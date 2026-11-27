@@ -10,6 +10,7 @@
 #include "port/nvs_util.h"
 #include "PlcService.h"
 #include "port/esp_time.h"
+#include "RcAuto.h"
 #include "RcConfig.h"
 
 namespace {
@@ -231,6 +232,29 @@ void RcController::markLocalChange() {
 	if( RC_CTRL_FLAG_ON_LOCAL_CHANGE ) queueTx(TX_CTRL);
 	m_nvsDirty = true;
 	m_lastChangeMs = millis();
+	evaluateAuto();	// 자동 진입 / 해제, 전원 변경
+}
+
+// 구 RC 2.4.5 / Table 4: 자동 모드에서 RC 가 풍량, 전열 /청정 결정
+bool RcController::evaluateAuto() {
+	if( !m_dto.autoActive() ) {
+		m_autoValid = false;
+		return false;
+	}
+	const RC::AutoResult r = RC::autoDecide(m_sensor.hasCo2, m_sensor.co2,
+		m_sensor.hasPm, m_sensor.pm25, m_sensor.pm10);
+	if( m_autoValid && r.volume == m_dto.autoVolume && r.clean == m_dto.autoClean ) return false;
+	const uint32_t now = millis();
+	if( m_autoValid && now - m_autoChangedMs < RC_AUTO_MIN_HOLD_MS ) return false;
+	m_dto.autoVolume = r.volume;
+	m_dto.autoClean = r.clean;
+	m_autoValid = true;
+	m_autoChangedMs = now;
+	if( RC_CTRL_FLAG_ON_LOCAL_CHANGE ) queueTx(TX_CTRL);	// RC 가 바꾼 제어값
+	LOGI("Auto: fan=%u %s (co2=%d pm2.5=%d pm10=%d)", (unsigned)r.volume, r.clean ? "clean" : "vent",
+		m_sensor.hasCo2 ? m_sensor.co2 : -1, m_sensor.hasPm ? m_sensor.pm25 : -1,
+		m_sensor.hasPm ? m_sensor.pm10 : -1);
+	return true;
 }
 
 bool RcController::setPowerState(bool powerOn) {
@@ -649,7 +673,8 @@ void RcController::setLocalSensors(const RC::SensorCache& sensor) {
 	{
 		Guard g(m_mutex);
 		m_sensor = sensor;
-		changed = evaluatePressureBoost();
+		changed = evaluateAuto();
+		changed = evaluatePressureBoost() || changed;
 	}
 	if( changed ) {
 		notifyUi();
@@ -894,6 +919,7 @@ void RcController::handleFrame(const uint8_t frame[6]) {
 		if( changed ) {
 			m_nvsDirty = true;
 			m_lastChangeMs = millis();
+			evaluateAuto();	// MAIN 이 자동 진입/해제했을 수 있음
 			syncPressureVsp(false);	// MAIN 이 모드를 바꿔 양압/음압이 해제됐을 수 있음
 		}
 	}

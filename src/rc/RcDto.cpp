@@ -26,6 +26,8 @@ RcDto::RcDto() {
 	heat = false;
 	bathLink = false;
 	hoodLink = false;
+	autoVolume = 1;
+	autoClean = false;
 	pressBoost = false;
 	extTemp = 0;
 	extHumidity = 0;
@@ -78,6 +80,8 @@ RcDto& RcDto::operator=(const RcDto& other) {
 	vspBpSupplyL = other.vspBpSupplyL;
 	vspBpSupplyM = other.vspBpSupplyM;
 	vspBpSupplyH = other.vspBpSupplyH;
+	autoVolume = other.autoVolume;
+	autoClean = other.autoClean;
 	pressBoost = other.pressBoost;
 
 	errCode = other.errCode;
@@ -310,10 +314,12 @@ uint8_t RcDto::effectiveVolume() const {
 	if( night ) return RC_SLEEP_FAN;
 	// 양압/음압: 전열 VSP 표 약풍 = 설정점, 중풍 = CO2 부스트 (RcController C5)
 	if( pressureActive() ) return pressBoost ? 2 : 1;
+	if( autoActive() ) return autoVolume;
 	return volume;
 }
 
 bool RcDto::effectiveClean() const {
+	if( autoActive() ) return RC_AUTO_CLEAN_SETS_CLEAN_BIT && autoClean;
 	return clean;
 }
 

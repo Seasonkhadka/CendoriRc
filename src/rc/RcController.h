@@ -164,6 +164,7 @@ private:
 	void queueTx(uint8_t cmd);
 	void dropTx(uint8_t cmd);	// 큐에서 뺌 (예약 취소 등)
 	void queueVspSet(bool bypass);	// 그 세트의 배기 + 급기 C5
+	bool evaluateAuto();		// 자동 모드 결과 갱신 (Table 4), 바뀌면 true
 	bool evaluatePressureBoost();	// 양압/음압 CO2 부스트 갱신, 바뀌면 true
 	void syncPressureVsp(bool force);	// MAIN 전열 VSP 표: 양압/음압 표 <-> 원래 표 (C5 대기)
 
@@ -193,6 +194,8 @@ private:
 	uint8_t m_resvSel;			// B5_RUN_RSV_TM / B5_STOP_RSV_TM
 	uint8_t m_vspSkew;			// MAIN 에 양압/음압 표가 있는 VSP 세트: 0 없음, 1 전열, 2 바이패스 (NVS 저장, 정전 후 복구용)
 	uint32_t m_co2HighMs;		// CO2 > 부스트 기준 시작 시각 (0: 아님)
+	bool m_autoValid = false;		// 자동 결과 계산됨 (자동 진입 시 false -> 즉시 계산)
+	uint32_t m_autoChangedMs = 0;	// 마지막 자동 결과 변경 시각
 	uint32_t m_co2LowMs;		// CO2 < 해제 기준 시작 시각 (0: 아님)
 	bool m_nvsDirty;
 	uint32_t m_lastChangeMs;

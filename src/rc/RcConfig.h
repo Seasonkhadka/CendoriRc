@@ -45,8 +45,12 @@
 #define RC_SLEEP_FAN					1		// 취침모드는 항상 약풍
 
 // ---- 자동 모드 ----
-// 자동은 ERV(MAIN) 기능: RC 는 B5 자동 비트만 보내고 풍량 / 청정은 MAIN 이 정함
-// (MAIN 이 E5 / D7 로 알려 주는 값을 표시).
+// RC 가 CO2 / 미세먼지로 풍량, 전열 /청정 결정 (구 RC Table 4, RcAuto) 하고
+// B5 에 자동 비트 + 그 풍량 / 청정 비트를 보낸다.
+#define RC_AUTO_MIN_HOLD_MS				10000	// 자동 결과 변경 최소 간격 (깜빡임 방지)
+#define RC_AUTO_NO_SENSOR_FAN			1		// CO2, 미세먼지 둘 다 값 없을 때 풍량 (전열 )
+#define RC_AUTO_PM_USES_PM10			1		// 미세먼지 상태 = PM2.5 / PM10 중 나쁜 값
+#define RC_AUTO_CLEAN_SETS_CLEAN_BIT	1		// 자동 청정이면 B5 청정 비트 설정
 
 // ---- 양압 / 음압 모드 (RC 전용, 프로토콜에 없음 - RcPressure) ----
 // MAIN 에는 B5 = 전열 모드 (바이패스 닫힘), 급기 / 배기 풍량 차이는 전열 VSP 표를

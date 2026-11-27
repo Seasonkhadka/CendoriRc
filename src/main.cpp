@@ -313,7 +313,7 @@ static void refreshLocalSensors() {
 static const char *modeBadge(const RcDto &rc) {
   static_assert(RC::UI_MODE_COUNT == 9, "ui_format mode names");
   if (!rc.isRunning()) return tr("정지", "OFF");
-  if (rc.autoActive() && rc.clean) return tr("자동 청정", "AUTO CLEAN");  // clean as MAIN reports it
+  if (rc.autoActive() && rc.effectiveClean()) return tr("자동 청정", "AUTO CLEAN");  // RC Table 4 result
   return tr(ui_format::mode_ko(rc.uiMode()), ui_format::mode_en(rc.uiMode()));
 }
 

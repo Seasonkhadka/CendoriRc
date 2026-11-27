@@ -108,6 +108,9 @@ public:
 	uint8_t vspBpSupplyM;
 	uint8_t vspBpSupplyH;
 
+	// ---- 자동 모드 결과 (RC 계산, 저장 안 함) ----
+	uint8_t autoVolume;	// Table 4 풍량 (0: 정지)
+	bool autoClean;		// Table 4 청정 여부
 	bool pressBoost;		// 양압/음압 CO2 부스트 동작 중 (RC 계산, 저장 안 함)
 
 	// ---- MAIN 수신값 (표시 전용) ----
@@ -223,13 +226,12 @@ public:
 	bool filterReplaceDue() const;
 
 	/**
-	 * @brief 실제 송신 풍량: 취침 -> 약풍, 양압/음압 -> 설정점/부스트, 그 외 volume
-	 *        (자동: MAIN 이 정한 풍량 = MAIN 이 보고한 volume)
+	 * @brief 실제 송신 풍량: 취침 -> 약풍, 양압/음압 -> 설정점/부스트, 자동 -> autoVolume, 그 외 volume
 	 */
 	uint8_t effectiveVolume() const;
 
 	/**
-	 * @brief 실제 송신 청정 비트 (= clean, 자동 중에는 MAIN 이 보고한 값)
+	 * @brief 실제 송신 청정 비트: 자동 -> autoClean, 그 외 clean
 	 */
 	bool effectiveClean() const;
 
