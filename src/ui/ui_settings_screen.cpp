@@ -83,8 +83,8 @@ void seed_live();  // live state -> s_data for the shown page (preview outside a
 namespace {
 
 // Sections. The sidebar shows them in s_order: today's 7 items, or with the
-// Samsung AC link active 8 items with 냉난방 설정 (PPTX 261109 slide 13):
-// 환기, 냉난방, 예약, 필터, 네트워크, 시간, 언어, 기기 설정.
+// Samsung AC link active the same 7 (same names, same order) plus 냉난방 설정
+// after 풍량 설정.
 enum Sec { SEC_AIR, SEC_SCHED, SEC_WIFI, SEC_FILTER, SEC_CLOCK, SEC_LANG, SEC_ENG, SEC_AC };
 constexpr int kMenuCount = 8;  // sections (kMenu entries)
 
@@ -108,7 +108,7 @@ const MenuItem kMenu[kMenuCount] = {
 };
 
 const int kOrderOff[] = {SEC_AIR, SEC_SCHED, SEC_WIFI, SEC_FILTER, SEC_CLOCK, SEC_LANG, SEC_ENG};
-const int kOrderAc[] = {SEC_AIR, SEC_AC, SEC_SCHED, SEC_FILTER, SEC_WIFI, SEC_CLOCK, SEC_LANG, SEC_ENG};
+const int kOrderAc[] = {SEC_AIR, SEC_AC, SEC_SCHED, SEC_WIFI, SEC_FILTER, SEC_CLOCK, SEC_LANG, SEC_ENG};
 bool s_acMenu = false;            // sidebar built with the AC items
 int s_slots = 7;                  // items in the sidebar
 int s_selected = 0;               // sidebar slot
@@ -132,11 +132,8 @@ const EngMenuItem kEngMenu[kEngMenuCount] = {
     {"기능 설정", "(Unit modes)", "Unit modes"},
 };
 
-// Section title; 풍량 설정 is called 환기 설정 next to 냉난방 설정.
-const char *menu_title(int i) {
-  if (i == SEC_AIR && s_acMenu) return tr("환기 설정", "Ventilation");
-  return tr(kMenu[i].title, kMenu[i].title_en);
-}
+// Section title: the same with or without the AC link.
+const char *menu_title(int i) { return tr(kMenu[i].title, kMenu[i].title_en); }
 const char *eng_menu_title(int i) { return tr(kEngMenu[i].title, kEngMenu[i].title_en); }
 
 int s_filterTab = 0;  // 필터 page: 0 환기 / 1 에어컨 (AC menu only)
@@ -978,7 +975,7 @@ void build_filter_panel(lv_obj_t *parent) {
   lv_obj_t *reset_row = make_row(reset_btn, LV_SIZE_CONTENT, LV_SIZE_CONTENT, 8);
   ui_icons::refresh(reset_row, 20, c(TEXT_PRIMARY));
   char reset_buf[48];
-  if (ui_lang::en()) snprintf(reset_buf, sizeof(reset_buf), "Press ok to reset - (Default %d h)", init * 100);
+  if (ui_lang::en()) snprintf(reset_buf, sizeof(reset_buf), "Press OK to reset - (Default %d h)", init * 100);
   else snprintf(reset_buf, sizeof(reset_buf), "필터 초기화 - 초기값 %d 시간", init * 100);
   make_label(reset_row, reset_buf, &ui_font_sm, TEXT_PRIMARY);
 }
@@ -2065,7 +2062,7 @@ void build_engineer_caps_panel(lv_obj_t *parent) {
   make_label(note, tr("없는 모드는 흐리게 표시되고 선택할 수 없습니다.", "Disabled modes are dimmed and unselectable."),
              &ui_font_xs, TEXT_SECONDARY);
   make_label(note, tr("청정이 없으면 자동 모드는 청정 대신 전열로 동작합니다.",
-                      "If clean is set to No, Auto mode will run ventilation only (not cleaning)."),
+                      "If Clean is set to No, Auto mode will run ventilation only (not cleaning)."),
              &ui_font_xs, TEXT_SECONDARY);
 }
 
