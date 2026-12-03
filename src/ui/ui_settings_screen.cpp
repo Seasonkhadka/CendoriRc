@@ -84,7 +84,7 @@ namespace {
 
 // Sections. The sidebar shows them in s_order: today's 7 items, or with the
 // Samsung AC link active the same 7 (same names, same order) plus 냉난방 설정
-// after 풍량 설정.
+// after 환기 설정 .
 enum Sec { SEC_AIR, SEC_SCHED, SEC_WIFI, SEC_FILTER, SEC_CLOCK, SEC_LANG, SEC_ENG, SEC_AC };
 constexpr int kMenuCount = 8;  // sections (kMenu entries)
 
@@ -97,7 +97,7 @@ struct MenuItem {
 };
 
 const MenuItem kMenu[kMenuCount] = {
-    {"풍량 설정", "(Airflow)", "Airflow", true, false},
+    {"환기 설정 ", "(Airflow)", "Airflow", true, false},
     {"예약 설정", "(Schedule)", "Schedule", true, false},
     {"네트워크 설정", "(Wi-Fi)", "Wi-Fi", true, false},
     {"필터 상태", "(Filter)", "Filter", true, false},
@@ -297,7 +297,7 @@ const char *s_ahuResultMsg = nullptr;
 void show_result(bool ok) {
   snprintf(s_ahuResultBuf, sizeof(s_ahuResultBuf), "%s",
            ok ? tr("적용됨 - 다음 응답에 전송", "Queued - sent in the next reply")
-              : tr("무시됨 - LOCK/OFF/AUTO/취침/양압·음압", "Ignored - LOCK/OFF/AUTO/SLEEP/PRESSURE"));
+              : tr("무시됨 - 잠금/꺼짐/자동/취침/양압·음압", "Ignored - LOCK/OFF/AUTO/SLEEP/PRESSURE"));
   s_ahuResultMsg = s_ahuResultBuf;
   refresh_content();
 }
@@ -458,11 +458,13 @@ void build_ahu_confirmed_badge(lv_obj_t *parent) {
                                                      "Positive",    "Negative", "Bypass positive", "Bypass negative"};
   char buf[96];
   static const char *fanName[4] = {"Off", "Low", "Mid", "High"};  // same words as the dashboards
-  const int vol = s_rc.effectiveVolume();
+  static const char *fanKo[4] = {"정지", "약", "중", "강"};
+  const int vol = s_rc.effectiveVolume() <= 3 ? s_rc.effectiveVolume() : 0;
+  const int m = s_rc.uiMode();
   snprintf(buf, sizeof(buf), "%s: %s / %s / %s%s%s", tr("현재 상태", "State"),
-           s_rc.isRunning() ? "ON" : "OFF",
-           modeShort[s_rc.uiMode()], fanName[vol >= 0 && vol <= 3 ? vol : 0], s_rc.night ? " / SLEEP" : "",
-           s_rc.ahuLock ? " / LOCK" : "");
+           s_rc.isRunning() ? tr("켜짐", "ON") : tr("꺼짐", "OFF"),
+           tr(ui_format::mode_ko(m), modeShort[m]), tr(fanKo[vol], fanName[vol]),
+           s_rc.night ? tr(" / 취침", " / SLEEP") : "", s_rc.ahuLock ? tr(" / 잠금", " / LOCK") : "");
   lv_obj_t *l = make_label(parent, buf, &ui_font_xs, TEXT_DIM);
   lv_obj_set_flex_grow(l, 0);
 
@@ -566,7 +568,7 @@ void build_airflow_panel(lv_obj_t *parent) {
     static const char *subMain[3] = {"일반", "양압", "음압"};
     static const char *subEn[3] = {"Normal", "Positive", "Negative"};
     const bool bp = s_data.ahu_mode == RC::UI_BYPASS;
-    lv_obj_t *sub = make_choice_card(parent, 48, bp ? tr("바이패스 방식", "Bypass type") : tr("전열 모드 방식", "Ventilation type"),
+    lv_obj_t *sub = make_choice_card(parent, 48, bp ? tr("바이패스 방식", "Bypass type") : tr("환기 방식", "Ventilation type"),
                                      airflow_focused(AIR_VENT));
     for (int i = 0; i < 3; i++) make_choice(sub, tr(subMain[i], subEn[i]), i == s_data.vent_sub, i);
   }
