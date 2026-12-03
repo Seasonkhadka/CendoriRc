@@ -49,9 +49,9 @@ constexpr lv_coord_t kRingCx = 162, kRingCy = 238, kRingSize = 250, kRingWidth =
 // Top bar and bottom cards keep the A/B sizes: 14 px screen padding, 52 px
 // bar, 10 px gaps.
 constexpr lv_coord_t kPad = 14, kBarH = 52;
-constexpr lv_coord_t kMidX = 323, kMidY = 76, kMidW = 250, kMidH = 322;
+constexpr lv_coord_t kMidX = 323, kMidY = 76, kMidW = 250, kMidH = 332;
 constexpr lv_coord_t kCardX = 576, kCardW = 210;
-constexpr lv_coord_t kPillY = 408, kPillH = 58;
+constexpr lv_coord_t kPillY = 418, kPillH = 48;  // 5 pills, no Temp / Hum (shown in the ring)
 
 inline lv_color_t c(uint32_t hex) { return lv_color_hex(hex); }
 
@@ -82,8 +82,7 @@ lv_obj_t *s_fanLevel = nullptr;
 lv_obj_t *s_lock_icon = nullptr;  // in the airflow panel under the 급기 / 배기 names, visible while locked
 lv_obj_t *s_resvName = nullptr;
 lv_obj_t *s_resvTime = nullptr;
-lv_obj_t *s_pillVal[6] = {};
-lv_obj_t *s_humVal = nullptr;
+lv_obj_t *s_pillVal[5] = {};
 
 using ui_widgets::make_label;
 using ui_widgets::make_plain;
@@ -376,20 +375,19 @@ struct PillDef {
   uint32_t tint;
 };
 
-const PillDef kPills[6] = {
+const PillDef kPills[5] = {
     {ui_icons::dust, "PM2.5:", "µg/m³", 0xC9D4EE},   // periwinkle
     {ui_icons::dust, "PM10:", "µg/m³", 0xB7E3D9},    // aqua
     {ui_icons::cloud, "CO₂:", "ppm", 0xC8E4C4},      // mint
     {nullptr, "TVOC:", "ppb", 0xF6DE9E},             // butter
     {ui_icons::gasring, "CO:", "ppm", 0xF8CDA9},     // peach
-    {ui_icons::thermo, "Temp / Hum:", "", 0xDACBE8},  // lilac
 };
 
 void build_pills(lv_obj_t *root) {
   lv_obj_t *row = make_row(root, 8);
   lv_obj_set_pos(row, kPad, kPillY);
   lv_obj_set_width(row, 800 - 2 * kPad);
-  for (int i = 0; i < 6; i++) {
+  for (int i = 0; i < 5; i++) {
     lv_obj_t *p = make_plain(row);
     lv_obj_set_height(p, kPillH);
     lv_obj_set_flex_grow(p, 1);
@@ -409,18 +407,9 @@ void build_pills(lv_obj_t *root) {
 
     lv_obj_t *vals = make_row(p, 3);
     lv_obj_set_flex_align(vals, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_END);
-    if (i < 5) {
-      s_pillVal[i] = make_label(vals, "--", &ui_font_md, 0x30363A);
-      lv_obj_t *u = make_label(vals, kPills[i].unit, &ui_font_xs, 0x6B7176);
-      lv_obj_set_style_pad_bottom(u, 3, 0);
-    } else {
-      // Temp / Hum card: "24.5" with a small raised "°C", then "48%"
-      lv_obj_t *tRow = make_row(vals, 1);
-      lv_obj_set_flex_align(tRow, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
-      s_pillVal[i] = make_label(tRow, "--", &ui_font_sm, 0x30363A);
-      make_label(tRow, "°C", &ui_font_tiny, 0x30363A);
-      s_humVal = make_label(vals, "--", &ui_font_sm, 0x30363A);
-    }
+    s_pillVal[i] = make_label(vals, "--", &ui_font_md, 0x30363A);
+    lv_obj_t *u = make_label(vals, kPills[i].unit, &ui_font_xs, 0x6B7176);
+    lv_obj_set_style_pad_bottom(u, 3, 0);
   }
 }
 
@@ -517,17 +506,6 @@ void set_indoor(float temp_c, int humidity_pct) {
     lv_label_set_text(s_rh, buf);
   }
   recenter_readout();
-  // Temp card (same text as the A/B temp card)
-  if (s_pillVal[5]) {
-    if (temp_c <= -99.0f) snprintf(buf, sizeof(buf), "--");
-    else snprintf(buf, sizeof(buf), "%.1f", temp_c);  // "°C" is its own raised label
-    lv_label_set_text(s_pillVal[5], buf);
-  }
-  if (s_humVal) {
-    if (humidity_pct < 0) snprintf(buf, sizeof(buf), "--");
-    else snprintf(buf, sizeof(buf), "%d%%", humidity_pct);
-    lv_label_set_text(s_humVal, buf);
-  }
 }
 
 void set_mode(const char *mode_text, bool running, const char *detail) {
