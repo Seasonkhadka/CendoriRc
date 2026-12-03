@@ -58,7 +58,7 @@ constexpr int kSamples = 49; // one AQI average per 30 min over 24 h + now (rc/A
 constexpr lv_coord_t kPlotW = 350;
 lv_obj_t *s_trend_fill[kSamples] = {};      // fill columns, recoloured by AQI level
 lv_obj_t *s_trend_line[kSamples - 1] = {};  // stroke segments
-constexpr lv_coord_t kPlotH = 176; // fits the 270px card (shared with
+constexpr lv_coord_t kPlotH = 206; // fits the 300px card (shared with
                                     // design 1) alongside the header and
                                     // axis-label rows - see build_trend_card
 
@@ -281,7 +281,7 @@ lv_obj_t *build_fan_diagram(lv_obj_t *parent) {
   lv_obj_t *meterRow = make_row(row, LV_SIZE_CONTENT, LV_SIZE_CONTENT, 8);
   lv_obj_set_flex_align(meterRow, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
 
-  const lv_coord_t meterH = 126; // + the fan name below, fits the 270px card
+  const lv_coord_t meterH = 156; // + the fan name below, fits the 300px card
                                   // alongside the badge pill and timer rows
 
   lv_obj_t *labels = make_plain(meterRow);
@@ -348,7 +348,7 @@ lv_obj_t *create(lv_obj_t *parent) {
 
   ui_dashboard_chrome::build_top_bar(root);
 
-  lv_obj_t *mid_row = make_row(root, LV_PCT(100), 270, 12);
+  lv_obj_t *mid_row = make_row(root, LV_PCT(100), 300, 12);
   build_trend_card(mid_row);
   build_ventilation_card(mid_row);
 

@@ -268,8 +268,6 @@ static void refreshLocalSensors() {
   cache.hasCo = sensors::hasCo();
   cache.co = cache.hasCo ? (int)std::lround(sensors::getCoPpm()) : -1;
 
-  ui_dashboard_chrome::set_temp_humidity(cache.hasTemp ? cache.tempC : -99.0f,
-                                         cache.hasTemp ? (int)(cache.humidity + 0.5f) : -1);
   ui_main_screen::set_indoor(cache.hasTemp ? cache.tempC : -99.0f,
                             cache.hasTemp ? (int)(cache.humidity + 0.5f) : -1);
   ui_main_screen_samsung::set_indoor(cache.hasTemp ? cache.tempC : -99.0f,

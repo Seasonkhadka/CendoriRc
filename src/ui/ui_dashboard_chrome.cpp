@@ -38,8 +38,6 @@ lv_obj_t *s_pm10_val[kMaxInstances] = {};
 lv_obj_t *s_co2_val[kMaxInstances] = {};
 lv_obj_t *s_tvoc_val[kMaxInstances] = {};
 lv_obj_t *s_co_val[kMaxInstances] = {};
-lv_obj_t *s_temp_val[kMaxInstances] = {};
-lv_obj_t *s_hum_val[kMaxInstances] = {};
 int s_bottomBarCount = 0;
 
 // ---- style helpers (plain / row / label shared: ui_widgets.h) ----
@@ -95,18 +93,6 @@ lv_obj_t *build_stat_card(lv_obj_t *parent, lv_obj_t *(*icon_fn)(lv_obj_t *, lv_
   return card;
 }
 
-// Temp / Hum card: "24.5" with a small raised "°C", "48%" below it.
-void build_temp_card(lv_obj_t *parent, lv_obj_t **out_temp, lv_obj_t **out_hum) {
-  lv_obj_t *card = build_stat_card(parent, ui_icons::thermo, "Temp / Hum:", "", nullptr, nullptr, nullptr, true);
-  lv_obj_t *values = lv_obj_get_child(card, 1);
-  lv_obj_clean(values);
-  lv_obj_t *tRow = make_row(values, LV_SIZE_CONTENT, LV_SIZE_CONTENT, 1);
-  lv_obj_set_flex_align(tRow, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
-  *out_temp = make_label(tRow, "--", &ui_font_sm, TEXT_PRIMARY);
-  make_label(tRow, "°C", &ui_font_tiny, TEXT_PRIMARY);  // on the top of the value
-  *out_hum = make_label(values, "--", &ui_font_sm, TEXT_PRIMARY);
-}
-
 } // namespace
 
 void reset() {
@@ -153,14 +139,13 @@ lv_obj_t *build_top_bar(lv_obj_t *parent) {
 lv_obj_t *build_bottom_bar(lv_obj_t *parent) {
   int idx = (s_bottomBarCount < kMaxInstances) ? s_bottomBarCount++ : kMaxInstances - 1;
 
-  lv_obj_t *bar = make_row(parent, LV_PCT(100), 110, 8);
+  lv_obj_t *bar = make_row(parent, LV_PCT(100), 80, 8);  // 5 cards; temp / RH are not in the strip
 
   build_stat_card(bar, ui_icons::dust, "PM2.5:", "--", "µg/m³", &s_pm25_val[idx]);
   build_stat_card(bar, ui_icons::dust, "PM10:", "--", "µg/m³", &s_pm10_val[idx]);
   build_stat_card(bar, ui_icons::cloud, "CO₂:", "--", "ppm", &s_co2_val[idx]);
   build_stat_card(bar, nullptr, "TVOC:", "--", "ppb", &s_tvoc_val[idx]);
   build_stat_card(bar, ui_icons::gasring, "CO:", "--", "ppm", &s_co_val[idx]);
-  build_temp_card(bar, &s_temp_val[idx], &s_hum_val[idx]);
 
   return bar;
 }
@@ -249,17 +234,6 @@ void set_co(int ppm) {
   else snprintf(buf, sizeof(buf), "%d", ppm);
   for (int i = 0; i < s_bottomBarCount; i++) {
     if (s_co_val[i]) lv_label_set_text(s_co_val[i], buf);
-  }
-}
-
-void set_temp_humidity(float temp_c, int humidity_pct) {
-  char tbuf[12];
-  snprintf(tbuf, sizeof(tbuf), "%.1f", temp_c);  // "°C" is its own raised label
-  char hbuf[8];
-  snprintf(hbuf, sizeof(hbuf), "%d%%", humidity_pct);
-  for (int i = 0; i < s_bottomBarCount; i++) {
-    if (s_temp_val[i]) lv_label_set_text(s_temp_val[i], tbuf);
-    if (s_hum_val[i]) lv_label_set_text(s_hum_val[i], hbuf);
   }
 }
 

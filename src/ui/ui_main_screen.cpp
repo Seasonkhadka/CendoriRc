@@ -150,7 +150,7 @@ void build_card_aqi(lv_obj_t *parent) {
   s_aqi_status_label = make_label(header, "-", &ui_font_md, AQI_NONE);
 
   lv_obj_t *wrapper = make_plain(card);
-  lv_obj_set_size(wrapper, LV_PCT(100), 208);
+  lv_obj_set_size(wrapper, LV_PCT(100), 238);
   lv_obj_add_flag(wrapper, LV_OBJ_FLAG_OVERFLOW_VISIBLE);
 
   // Outer decorative tick ring, and a distinctly smaller glowing arc
@@ -263,7 +263,7 @@ lv_obj_t *create(lv_obj_t *parent) {
 
   ui_dashboard_chrome::build_top_bar(root);
 
-  lv_obj_t *mid_row = make_row(root, LV_PCT(100), 270, 12);
+  lv_obj_t *mid_row = make_row(root, LV_PCT(100), 300, 12);
   build_card_aqi(mid_row);
   build_card_climate(mid_row);
 

@@ -37,6 +37,5 @@ void set_pm10(float ug_m3);
 void set_co2(int ppm);
 void set_tvoc(int ppb); // TVOC ppb, < 0 = "--"
 void set_co(int ppm);  // CO ppm, < 0 = "--"
-void set_temp_humidity(float temp_c, int humidity_pct);
 
 } // namespace ui_dashboard_chrome

@@ -424,7 +424,7 @@ void build_aqi(lv_obj_t *row) {
   s_aqiStatus = make_label(head, "-", &ui_font_md, AQI_NONE);
 
   lv_obj_t *w = make_plain(card);
-  lv_obj_set_size(w, LV_PCT(100), 208);
+  lv_obj_set_size(w, LV_PCT(100), 238);
 
   lv_obj_t *meter = lv_meter_create(w);
   lv_obj_remove_style_all(meter);
@@ -780,7 +780,7 @@ lv_obj_t *create(lv_obj_t *parent) {
   lv_obj_add_flag(s_topWarn, LV_OBJ_FLAG_HIDDEN);
 
   lv_obj_t *mid = make_plain(root);
-  lv_obj_set_size(mid, LV_PCT(100), 270);
+  lv_obj_set_size(mid, LV_PCT(100), 300);
   lv_obj_set_flex_flow(mid, LV_FLEX_FLOW_ROW);
   lv_obj_set_style_pad_column(mid, 12, 0);
   s_mid = mid;
