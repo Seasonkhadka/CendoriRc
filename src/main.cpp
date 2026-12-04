@@ -505,7 +505,13 @@ static void onButtonPress(touch::Button b) {
       return;
     }
     const bool running = rc.isRunning();
-    if (RcController::instance().setPowerState(!running)) backlight::set(!running);
+    if (RcController::instance().setPowerState(!running)) {
+      backlight::set(!running);
+      if (!running) {  // power on: always start on the main screen (dashboard A)
+        s_dashIndex = 0;
+        showDashboard();
+      }
+    }
     return;
   }
 
