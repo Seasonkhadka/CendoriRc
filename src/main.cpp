@@ -507,8 +507,8 @@ static void onButtonPress(touch::Button b) {
     const bool running = rc.isRunning();
     if (RcController::instance().setPowerState(!running)) {
       backlight::set(!running);
-      if (!running) {  // power on: always start on the main screen (dashboard A)
-        s_dashIndex = 0;
+      if (!running) {  // power on: always start on the user's main dashboard (메인 화면)
+        s_dashIndex = ui_settings_screen::home_dashboard();
         showDashboard();
       }
     }
@@ -535,6 +535,7 @@ static void onButtonPress(touch::Button b) {
       case touch::Button::Ok:
         ui_settings_screen::handle_ok();
         if (ui_settings_screen::take_language_changed()) onLanguageChanged();
+        if (ui_settings_screen::take_home_changed()) s_dashIndex = ui_settings_screen::home_dashboard();
         break;
       default:
         break;
@@ -652,6 +653,7 @@ static void appSetup() {
   ui_lang::load();
   buildDashboards();
   buildSettings();
+  s_dashIndex = ui_settings_screen::home_dashboard();  // 메인 화면
   showDashboard();
   logLvMem("boot");
 

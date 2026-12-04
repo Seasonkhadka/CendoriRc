@@ -241,6 +241,7 @@ struct SettingsData {
   int filter_init = RC_FILTER_INIT_DEFAULT_X100; // x100 h
   int clock_y = 2026, clock_mo = 1, clock_d = 1, clock_h = 12, clock_mi = 0;
   int lang = 0;         // ui_lang::Lang: 0 한국어 / 1 English
+  int home = 0;         // 메인 화면: dashboard 0..2 (shown at power on)
   int pin = 0;          // 0000~9999, Engineer PIN edit
   // 냉난방 설정 (local picks, sent on OK)
   int ac_power = 0, ac_mode = 1, ac_temp = 240, ac_fan = 0, ac_swing = 0, ac_purify = 0;
@@ -251,6 +252,27 @@ struct SettingsData {
 
 // Set when a new language was saved; main.cpp rebuilds the screens.
 bool s_langChanged = false;
+
+// 메인 화면 (user's main dashboard, 0..2), kept in NVS "ui"/"home".
+constexpr int kHomeCount = 3;
+int s_home = -1;  // -1 = not loaded yet
+bool s_homeChanged = false;
+
+int load_home() {
+  if (s_home < 0) {
+    uint16_t v = 0;
+    s_home = nvs_util::loadU16("ui", "home", &v) && v < kHomeCount ? (int)v : 0;
+  }
+  return s_home;
+}
+
+void save_home(int v) {
+  if (v == load_home()) return;
+  s_home = v;
+  nvs_util::saveU16("ui", "home", (uint16_t)v);
+  s_homeChanged = true;
+  printf("[UI] main dashboard -> %d\n", v + 1);
+}
 
 SettingsData s_data;
 SettingsData s_snap;
@@ -1658,12 +1680,29 @@ void build_language_panel(lv_obj_t *parent) {
   make_label(card, tr("화면 언어", "Display Language"), &ui_font_md, TEXT_SECONDARY);
 
   lv_obj_t *row = make_row(card, LV_PCT(100), 80, 10);
-  apply_focus_frame(row, true);
+  apply_focus_frame(row, s_panel_row == 0);
   make_mode_option(row, "한국어", "", lang == (int)ui_lang::Lang::Ko);
   make_mode_option(row, "English", "", lang == (int)ui_lang::Lang::En);
 
-  make_label(parent, tr("* OK = 저장 후 바로 적용", "* Applied when you press OK"), &ui_font_xs,
-             TEXT_DIM);
+  // 메인 화면: the dashboard shown at power on and when settings close
+  const int home = s_in_panel ? s_data.home : load_home();
+  lv_obj_t *card2 = make_card(parent, CARD_BG);
+  lv_obj_set_size(card2, LV_PCT(100), LV_SIZE_CONTENT);
+  lv_obj_set_flex_grow(card2, 0);
+  lv_obj_set_style_pad_all(card2, 16, 0);
+  lv_obj_set_flex_flow(card2, LV_FLEX_FLOW_COLUMN);
+  lv_obj_set_style_pad_row(card2, 12, 0);
+  make_label(card2, tr("메인 화면", "Main Screen"), &ui_font_md, TEXT_SECONDARY);
+
+  lv_obj_t *row2 = make_row(card2, LV_PCT(100), 80, 10);
+  apply_focus_frame(row2, s_panel_row == 1);
+  static const char *const kHomeKo[kHomeCount] = {"대시보드 1", "대시보드 2", "대시보드 3"};
+  static const char *const kHomeEn[kHomeCount] = {"Dashboard 1", "Dashboard 2", "Dashboard 3"};
+  for (int i = 0; i < kHomeCount; i++) make_mode_option(row2, tr(kHomeKo[i], kHomeEn[i]), "", home == i);
+
+  make_label(parent, tr("* ▲▼ 이동  ◀▶ 선택  OK 저장 - 전원을 켜면 메인 화면부터",
+                        "* ▲▼ Move  ◀▶ Pick  OK Save - power on starts on the main screen"),
+             &ui_font_xs, TEXT_DIM);
 }
 
 // ---- Samsung AC (AIM-A19N): 냉난방 설정, AC filter tab, 삼성 연동 ---------
@@ -2767,6 +2806,7 @@ void seed_live() {
   }
   if (s_mode == Mode::Outer && sel() == 5) {
     s_data.lang = (int)ui_lang::get();
+    s_data.home = load_home();
   }
   if (s_mode == Mode::Engineer && s_engSelected == 0) {
     s_data.eng_id = s_rc.deviceId == 0 ? 1 : s_rc.deviceId;
@@ -2812,6 +2852,7 @@ void leave_panel(bool save) {
     }
     if (s_mode == Mode::Outer && sel() == 5) {
       if (ui_lang::set((ui_lang::Lang)s_data.lang)) s_langChanged = true;
+      save_home(s_data.home);
     }
     if (s_mode == Mode::Engineer && s_engSelected == 0) {
       RcController::instance().setDeviceId(s_data.eng_id);
@@ -2861,7 +2902,7 @@ int panel_row_count() {
     case 3: return s_acMenu ? 2 : 1; // filter: [tabs /] reset
     case SEC_AC: return ac_row_count();
     case 4: return 5; // clock: y/m/d/h/min
-    case 5: return 1; // language
+    case 5: return 2; // language / 메인 화면
     default: return 1;
   }
 }
@@ -2961,7 +3002,8 @@ void panel_adjust(int delta) {
       clamp_clock_day();
       break;
     case 5:
-      s_data.lang = wrap(s_data.lang + delta, 2);
+      if (s_panel_row == 0) s_data.lang = wrap(s_data.lang + delta, 2);
+      else s_data.home = wrap(s_data.home + delta, kHomeCount);
       break;
     default:
       break;
@@ -2993,6 +3035,14 @@ void ac_changed() {
   const bool acPage = (s_mode == Mode::Outer && (sel() == SEC_AC || (sel() == SEC_FILTER && s_filterTab == 1))) ||
                       (s_mode == Mode::Engineer && s_engSelected == 3);
   if (acPage) refresh_content();
+}
+
+int home_dashboard() { return load_home(); }
+
+bool take_home_changed() {
+  const bool changed = s_homeChanged;
+  s_homeChanged = false;
+  return changed;
 }
 
 bool take_language_changed() {

@@ -63,6 +63,11 @@ void ac_changed();
 // then rebuilds every screen (labels are read when a screen is built).
 bool take_language_changed();
 
+// 메인 화면 (Language page): the user's main dashboard, 0..2 (saved in NVS).
+// take_home_changed() is true once after a new pick was saved.
+int home_dashboard();
+bool take_home_changed();
+
 // Breadcrumb clock (RTC date + time), "2026/10/27 AM/PM hh:mm".
 void set_time(int year, int month, int day, int hour24, int minute);
 
