@@ -50,6 +50,7 @@
 #include "ui/ui_main_screen_samsung.h"
 #include "ui/ui_settings_screen.h"
 #include "ui/ui_theme.h"
+#include "ui/fonts/ui_fonts.h"
 
 /* --- CN1 / U7 net map (schematic sheet 1) ------------------------------ */
 #define PIN_BL   46   // TFT_BL  -> R11 100R -> MP3302 EN  (HIGH = backlight on)
@@ -162,6 +163,54 @@ static void acUiSync() {
   s_first = false;
   ui_main_screen_samsung::set_ac(AcController::instance().snapshot());
   ui_settings_screen::ac_changed();
+}
+
+// Main dashboard (메인 화면): OK on a dashboard makes it the main one, kept in
+// NVS "ui"/"home". Boot and power-on start on it.
+static int s_homeDash = -1;  // -1 = not loaded yet
+
+static int homeDashboard() {
+  if (s_homeDash < 0) {
+    uint16_t v = 0;
+    s_homeDash = nvs_util::loadU16("ui", "home", &v) && v < kDashCount ? (int)v : 0;
+  }
+  return s_homeDash;
+}
+
+// Short "메인 화면으로 설정" note on top of the screen.
+static void showToast(const char *text) {
+  static lv_obj_t *s_toast = nullptr;
+  if (s_toast) lv_obj_del(s_toast);
+  s_toast = lv_obj_create(lv_layer_top());
+  lv_obj_remove_style_all(s_toast);
+  lv_obj_set_size(s_toast, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+  lv_obj_set_style_bg_color(s_toast, lv_color_hex(0x1F2937), 0);
+  lv_obj_set_style_bg_opa(s_toast, LV_OPA_80, 0);
+  lv_obj_set_style_radius(s_toast, 16, 0);
+  lv_obj_set_style_pad_hor(s_toast, 24, 0);
+  lv_obj_set_style_pad_ver(s_toast, 12, 0);
+  lv_obj_clear_flag(s_toast, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+  lv_obj_t *lbl = lv_label_create(s_toast);
+  lv_label_set_text(lbl, text);
+  lv_obj_set_style_text_font(lbl, &ui_font_sm, 0);
+  lv_obj_set_style_text_color(lbl, lv_color_hex(0xFFFFFF), 0);
+  lv_obj_align(s_toast, LV_ALIGN_BOTTOM_MID, 0, -110);
+  lv_timer_t *t = lv_timer_create(
+      [](lv_timer_t *) {  // runs once, then LVGL deletes the timer
+        if (s_toast) lv_obj_del(s_toast);
+        s_toast = nullptr;
+      },
+      1500, nullptr);
+  lv_timer_set_repeat_count(t, 1);
+}
+
+static void setHomeDashboard(int idx) {
+  if (idx != homeDashboard()) {
+    s_homeDash = idx;
+    nvs_util::saveU16("ui", "home", (uint16_t)idx);
+  }
+  printf("[UI] main dashboard -> %d\n", idx + 1);
+  showToast(tr("메인 화면으로 설정", "Set as main screen"));
 }
 
 static void stepDashboard(int dir) {
@@ -508,7 +557,7 @@ static void onButtonPress(touch::Button b) {
     if (RcController::instance().setPowerState(!running)) {
       backlight::set(!running);
       if (!running) {  // power on: always start on the user's main dashboard (메인 화면)
-        s_dashIndex = ui_settings_screen::home_dashboard();
+        s_dashIndex = homeDashboard();
         showDashboard();
       }
     }
@@ -535,7 +584,6 @@ static void onButtonPress(touch::Button b) {
       case touch::Button::Ok:
         ui_settings_screen::handle_ok();
         if (ui_settings_screen::take_language_changed()) onLanguageChanged();
-        if (ui_settings_screen::take_home_changed()) s_dashIndex = ui_settings_screen::home_dashboard();
         break;
       default:
         break;
@@ -555,6 +603,9 @@ static void onButtonPress(touch::Button b) {
       break;
     case touch::Button::Right:
       stepDashboard(+1);
+      break;
+    case touch::Button::Ok:  // this dashboard becomes the main one
+      setHomeDashboard(s_dashIndex);
       break;
     default:
       break;
@@ -653,7 +704,7 @@ static void appSetup() {
   ui_lang::load();
   buildDashboards();
   buildSettings();
-  s_dashIndex = ui_settings_screen::home_dashboard();  // 메인 화면
+  s_dashIndex = homeDashboard();  // 메인 화면
   showDashboard();
   logLvMem("boot");
 
