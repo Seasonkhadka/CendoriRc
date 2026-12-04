@@ -77,7 +77,7 @@
 #define RC_PRESS_IGNORE_A6_WHILE_SKEWED	1		// 양압/음압 VSP 를 MAIN 에 보낸 동안 A6 전열 VSP 무시 (원래 표 보존)
 
 // ---- 실내 종합 공기질 지수 (AirIndex, 0~500, 최악 항목) ----
-#define RC_AQI_USE_TVOC					1		// TVOC ug/m3 (VOC Index 환산) 를 mg/m3 표에 넣음
+#define RC_AQI_USE_TVOC					1		// TVOC ug/m3 (VOC Index 환산) 를 CAI 표 (ug/m3) 에 넣음
 #define RC_AQI_USE_CO					1		// CO ppm (ME2-CO 환산, 감도 미확인)
 
 // ---- 필터 (B5 Data2 = 5, Data4 = 초기값 x100h) ----
