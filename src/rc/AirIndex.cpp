@@ -25,17 +25,6 @@ const float kILo[4] = { 0, 51, 101, 251 };
 const float kIHi[4] = { 50, 100, 250, 500 };
 const float kCaiBad = 101;	// 나쁨 이상 부속 지수 (다중 오염 가산점 기준)
 
-// 색만: 농도 → 0~100 (앱 표). AQI 0~500 표와 별개.
-const Breakpoints kColor[AQI::POLLUTANT_COUNT] = {
-	{ { 0, 31, 81, 151 }, { 31, 81, 151, 5000 } },			// PM10 ug/m3
-	{ { 0, 16, 36, 76 }, { 16, 36, 76, 5000 } },				// PM2.5 ug/m3
-	{ { 0, 201, 401, 1001 }, { 201, 401, 1001, 10000 } },	// TVOC ug/m3
-	{ { 0, 700, 1001, 2001 }, { 700, 1001, 2001, 10000 } },	// CO2 ppm
-	{ { 0, 2, 10, 30 }, { 2, 10, 30, 200 } },				// CO ppm
-};
-const float kCLo[4] = { 0, 25, 50, 75 };
-const float kCHi[4] = { 25, 50, 75, 100 };
-
 float round2(double v) {
 	return (float)(std::floor(v * 100.0 + 0.5 + 1e-7) / 100.0);
 }
@@ -54,14 +43,11 @@ float mapBands(float value, const Breakpoints& b, const float* iLo, const float*
 	return cap;
 }
 
-float colorScore(AQI::Pollutant p, float value) {
-	return mapBands(value, kColor[p], kCLo, kCHi, 100);
-}
-
-AQI::Level colorLevelOf(float avg) {
-	if( avg <= 25.0f ) return AQI::GOOD;
-	if( avg <= 50.0f ) return AQI::NORMAL;
-	if( avg <= 75.0f ) return AQI::BAD;
+// 등급/색: AQI 숫자 기준 (0~50 좋음, 51~100 보통, 101~200 나쁨, 201~500 매우 나쁨)
+AQI::Level levelOf(float aqi) {
+	if( aqi < 50.5f ) return AQI::GOOD;
+	if( aqi < 100.5f ) return AQI::NORMAL;
+	if( aqi < 200.5f ) return AQI::BAD;
 	return AQI::VERY_BAD;
 }
 
@@ -77,7 +63,6 @@ Result evaluate(const RC::SensorCache& s) {
 	Result r;
 	float best = 0;
 	int badCount = 0;	// 부속 지수 >= 101 (나쁨 이상) 항목 수
-	float colorSum = 0;
 	bool any = false;
 
 	auto takeAqi = [&](Pollutant p, float value) {
@@ -85,34 +70,22 @@ Result evaluate(const RC::SensorCache& s) {
 		if( sc > best ) best = sc;
 		if( sc >= kCaiBad ) badCount++;
 	};
-	auto takeColor = [&](Pollutant p, float value) {
-		const float cs = colorScore(p, value);
-		if( cs > 0 ) {
-			r.count++;
-			colorSum += cs;
-		}
-	};
 
 	if( s.hasPm ) {
 		takeAqi(PM10, (float)s.pm10);
 		takeAqi(PM25, (float)s.pm25);
-		takeColor(PM10, (float)s.pm10);
-		takeColor(PM25, (float)s.pm25);
 		any = true;
 	}
 	if( s.hasCo2 ) {
 		takeAqi(CO2, (float)s.co2);
-		takeColor(CO2, (float)s.co2);
 		any = true;
 	}
 	if( RC_AQI_USE_TVOC && s.hasVoc ) {
 		takeAqi(TVOC, (float)s.tvoc);			// ug/m3 (CAI 표)
-		takeColor(TVOC, (float)s.tvoc);			// ug/m3 (색 표)
 		any = true;
 	}
 	if( RC_AQI_USE_CO && s.hasCo ) {
 		takeAqi(CO, (float)s.co);
-		takeColor(CO, (float)s.co);
 		any = true;
 	}
 	if( !any ) return r;
@@ -121,7 +94,7 @@ Result evaluate(const RC::SensorCache& s) {
 	if( badCount >= 3 ) best += 75;
 	else if( badCount == 2 ) best += 50;
 	r.aqi = best > 500 ? 500 : best;
-	r.level = r.count ? colorLevelOf(colorSum / (float)r.count) : GOOD;
+	r.level = levelOf(r.aqi);
 	return r;
 }
 

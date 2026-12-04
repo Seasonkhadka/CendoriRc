@@ -190,8 +190,8 @@ static void samsungNav() {
   showDashboard();
 }
 
-// Indoor AQI number 0-500 (worst sub-index) and colour from sensor-data
-// average (not from AQI). Ring fill follows the number only.
+// Indoor AQI number 0-500 (CAI) and its level word / colour, both from
+// the same number: 0-50 good, 51-100 moderate, 101-200 bad, 201+ very bad.
 static AQI::Result refreshAirIndex(const RC::SensorCache &cache) {
   static const char *labelKo[] = {"-", "좋음", "보통", "나쁨", "매우 나쁨"};
   static const char *labelEn[] = {"-", "Good", "Moderate", "Bad", "Very bad"};
