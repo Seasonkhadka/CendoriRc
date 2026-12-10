@@ -4,19 +4,20 @@
 #include <cstdint>
 
 /**
- * @brief AI 모드: 10분 후 센서값 예측 + 자기 학습 (RLS, 장치 내)
+ * @brief AI 모드: 20분 후 센서값 예측 + 자기 학습 (RLS, 장치 내)
  *
  * 1분마다 sample(): 센서값 + 상황 (풍량, 바이패스, 청정, 외기온도, 시각) 을 받아
  *   - 센서별로 kHorizonMin 분 후 값을 예측
  *   - kHorizonMin 분 전에 한 예측과 지금 실제 값을 비교 (오차)
  *   - 오차가 기준보다 크면 (또는 처음 kWarmup 회) 그 센서 모델을 학습
  * 모델: 센서별 선형 모델, 재귀 최소제곱 (RLS). 예측 = 3분 평균 + 변화량 예측.
- * 학습 전 (가중치 0) 은 "현재값 유지" 예측. 학습 결과는 NVS ("ai"/"model") 에 30분마다 저장.
+ * 센서마다 모델 오차와 "변화 없음" 오차를 함께 재서, 모델이 더 정확할 때만 모델 값을 낸다
+ * (아니면 3분 평균 유지). 학습은 항상 계속. 학습 전 (가중치 0) 은 "현재값 유지" 예측. 학습 결과는 NVS ("ai"/"model") 에 30분마다 저장.
  * 센서값이 없는 분은 예측 / 학습하지 않는다.
  */
 namespace ai_predict {
 
-constexpr int kHorizonMin = 10;  // 예측 시간 (분), 고정
+constexpr int kHorizonMin = 20;  // 예측 시간 (분), 고정
 
 enum Sensor : uint8_t { CO2 = 0, PM25, PM10, TVOC, TEMP, RH, SENSOR_COUNT };
 
@@ -35,6 +36,7 @@ struct Inputs {
 struct Forecast {
 	bool valid[SENSOR_COUNT] = {};	// 이번 분에 예측함
 	float v[SENSOR_COUNT] = {};		// kHorizonMin 분 후 예상값
+	bool model[SENSOR_COUNT] = {};	// true: 모델 값, false: "변화 없음" (모델이 아직 더 부정확)
 	bool ready = false;				// 검증된 예측이 충분 (kReadyCount)
 	int accuracyPct = -1;			// 평균 정확도 0~100, -1 = 아직 없음
 	uint32_t verified = 0;			// 실제값과 비교한 예측 수 (전체)

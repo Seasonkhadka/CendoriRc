@@ -298,7 +298,7 @@ static void feedTrend(int aqi) {
   }
 }
 
-// ---- AI mode: 10-minute forecast (rc/AiPredict) --------------------------
+// ---- AI mode: 20-minute forecast (rc/AiPredict) --------------------------
 // Latest local readings, sampled once a minute. The model learns all the
 // time (so it is trained when AI mode is picked); the forecast panel on
 // dashboard C shows only in AI mode.

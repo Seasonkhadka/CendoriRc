@@ -12,9 +12,9 @@ namespace {
 
 constexpr int N = 11;									// 특징 수
 constexpr int S = SENSOR_COUNT;
-constexpr int kHist = kHorizonMin + 1;					// 0 ~ 10분 전
-constexpr uint32_t kMagic = 0xA1100A02;					// 특징 / 구조가 바뀌면 올린다 (옛 학습 버림)
-constexpr float kLambda = 0.998f;						// RLS 망각 계수 (오래된 데이터 서서히 잊음)
+constexpr int kHist = kHorizonMin + 1;					// 0 ~ kHorizonMin 분 전
+constexpr uint32_t kMagic = 0xA1100A04;					// 특징 / 구조가 바뀌면 올린다 (옛 학습 버림)
+constexpr float kLambda = 0.9995f;						// RLS 망각 계수 (오래된 데이터 서서히 잊음)
 constexpr float kP0 = 100.0f;							// RLS 초기 P (대각)
 constexpr float kPMax = 1.0e4f;							// P 대각 상한 (발산 방지)
 constexpr uint32_t kWarmup = 60;						// 처음 60회는 오차와 관계없이 학습
@@ -34,7 +34,9 @@ struct Model {
 	float P[S][N][N];
 	uint32_t updates[S];	// 학습 횟수
 	uint32_t checks[S];		// 검증 횟수
-	float relErr[S];		// 상대 오차 이동 평균 (0~1)
+	float relErr[S];		// 화면에 낸 예측의 상대 오차 이동 평균 (0~1)
+	float errModel[S];		// 모델 예측 |오차| 이동 평균
+	float errNaive[S];		// "변화 없음" (3분 평균 유지) |오차| 이동 평균
 	uint32_t verified;
 	uint32_t trained;
 };
@@ -47,7 +49,8 @@ struct Slot {				// 1분 전, 2분 전 ... 의 기록
 	float base[S];			// 그때 3분 평균 (잡음 줄인 현재값, 예측 기준)
 	bool predicted[S];
 	float x[S][N];			// 그때 특징 (학습용)
-	float pred[S];			// 그때 예측 (kHorizonMin 분 후)
+	float pred[S];			// 그때 모델 예측 (kHorizonMin 분 후, 학습 / 비교용)
+	float shown[S];			// 그때 화면에 낸 예측 (모델 또는 "변화 없음")
 };
 
 Model s_m;
@@ -147,7 +150,7 @@ void rlsUpdate(int i, const float* x, float y) {
 
 // kHorizonMin 분 전 예측 ↔ 지금 실제값
 void verify(const Inputs& in, int64_t nowUs) {
-	const Slot* old = ago(kHorizonMin - 1);	// 새 칸을 넣기 전: 9 = 10분 전
+	const Slot* old = ago(kHorizonMin - 1);	// 새 칸을 넣기 전: kHorizonMin - 1 = kHorizonMin 분 전
 	if( !old ) return;
 	const int64_t age = nowUs - old->us;
 	if( age < kHorizonMin * kMinuteUs - 30 * 1000000LL || age > kHorizonMin * kMinuteUs + 30 * 1000000LL )
@@ -159,8 +162,12 @@ void verify(const Inputs& in, int64_t nowUs) {
 		if( !old->predicted[i] || !in.has[i] ) continue;
 		const float real = in.v[i];
 		const float err = real - old->pred[i];
-		const float rel = fabsf(err) / fmaxf(fabsf(real), kAccFloor[i]);
-		s_m.relErr[i] = s_m.checks[i] ? 0.95f * s_m.relErr[i] + 0.05f * rel : rel;
+		const float errNaive = real - old->base[i];
+		const float rel = fabsf(real - old->shown[i]) / fmaxf(fabsf(real), kAccFloor[i]);
+		const bool first = s_m.checks[i] == 0;
+		s_m.relErr[i] = first ? rel : 0.95f * s_m.relErr[i] + 0.05f * rel;
+		s_m.errModel[i] = first ? fabsf(err) : 0.98f * s_m.errModel[i] + 0.02f * fabsf(err);
+		s_m.errNaive[i] = first ? fabsf(errNaive) : 0.98f * s_m.errNaive[i] + 0.02f * fabsf(errNaive);
 		s_m.checks[i]++;
 		s_m.verified++;
 		const bool train = s_m.updates[i] < kWarmup || fabsf(err) > kTrainErr[i];
@@ -171,10 +178,10 @@ void verify(const Inputs& in, int64_t nowUs) {
 			s_dirty = true;
 		}
 		if( len < (int)sizeof(line) )
-			len += snprintf(line + len, sizeof(line) - len, " %s %.1f/%.1f%s", kName[i], old->pred[i], real,
+			len += snprintf(line + len, sizeof(line) - len, " %s %.1f/%.1f%s", kName[i], old->shown[i], real,
 							train ? "*" : "");
 	}
-	printf("%s  (pred/real, * = trained)\n", line);
+	printf("%s  (shown/real, * = trained)\n", line);
 }
 
 void updateAccuracy() {
@@ -242,7 +249,11 @@ void sample(const Inputs& in) {
 		if( i == RH && p > 100 ) p = 100;
 		sl.pred[i] = p;
 		sl.predicted[i] = true;
-		s_fc.v[i] = p;
+		// 모델이 "변화 없음" 보다 정확할 때만 모델 값을 낸다 (학습은 계속)
+		const bool useModel = s_m.updates[i] >= kWarmup && s_m.errModel[i] < s_m.errNaive[i];
+		sl.shown[i] = useModel ? p : sl.base[i];
+		s_fc.model[i] = useModel;
+		s_fc.v[i] = sl.shown[i];
 		s_fc.valid[i] = true;
 	}
 	s_head = (s_head + 1) % kHist;
