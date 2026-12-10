@@ -61,4 +61,10 @@ void set_heater(bool on, bool running);
 // Lock icon under the 급기 / 배기 labels while the ERV is locked (잠금).
 void set_lock(bool locked);
 
+// AI mode only: the 10-minute forecast panel replaces the fan and timer rows.
+// Order: CO₂ ppm, PM2.5, PM10 µg/m³, TVOC ppb, temp °C, RH %. accuracy_pct
+// is shown once ready ("정확도 92%"), before that "준비 중". show = false
+// brings the fan and timer rows back.
+void set_ai_forecast(bool show, const bool valid[6], const float value[6], int accuracy_pct, bool ready);
+
 } // namespace ui_main_screen_v3

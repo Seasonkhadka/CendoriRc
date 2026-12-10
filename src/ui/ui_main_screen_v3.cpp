@@ -1,4 +1,5 @@
 #include "ui_main_screen_v3.h"
+#include "rc/AiPredict.h"
 #include "ui_widgets.h"
 #include "ui_icons.h"
 #include "fonts/ui_fonts.h"
@@ -6,6 +7,7 @@
 #include "ui_fan_fill.h"
 #include "ui_format.h"
 
+#include <math.h>
 #include <stdio.h>
 
 // Pre-rendered artwork (tools/gen_dash_c_art.py). The layout constants
@@ -82,10 +84,17 @@ lv_obj_t *s_fanLevel = nullptr;
 lv_obj_t *s_lock_icon = nullptr;  // in the airflow panel under the 급기 / 배기 names, visible while locked
 lv_obj_t *s_resvName = nullptr;
 lv_obj_t *s_resvTime = nullptr;
+lv_obj_t *s_fanRow = nullptr;     // hidden while the AI forecast panel shows
+lv_obj_t *s_resvRow = nullptr;
+lv_obj_t *s_aiPanel = nullptr;    // AI mode: 10-minute forecast (fan + timer rows' place)
+lv_obj_t *s_aiAcc = nullptr;
+lv_obj_t *s_aiVal[6] = {};
 lv_obj_t *s_pillVal[5] = {};
 
 using ui_widgets::make_label;
 using ui_widgets::make_plain;
+
+int ai_horizon_min() { return ai_predict::kHorizonMin; }
 
 // Recolourable ALPHA_8 icon.
 lv_obj_t *make_icon(lv_obj_t *parent, const lv_img_dsc_t *src, uint32_t color) {
@@ -274,6 +283,7 @@ lv_obj_t *make_card_row(lv_obj_t *card, lv_coord_t y, lv_coord_t h) {
 // One fan row: the protocol has a single shared fan speed (E5 D1 / B5 D3).
 void build_fan_row(lv_obj_t *card, lv_coord_t y, lv_coord_t h) {
   lv_obj_t *row = make_card_row(card, y, h);
+  s_fanRow = row;
 
   lv_obj_t *title = make_label(row, tr("풍량", "Fan speed"), &ui_font_xs, TXT2);
   lv_obj_set_pos(title, 12, 12);
@@ -356,12 +366,32 @@ void build_control_card(lv_obj_t *root) {
   build_fan_row(card, 112, 104);
 
   lv_obj_t *resv = make_card_row(card, 230, 76);
+  s_resvRow = resv;
   lv_obj_t *ic = make_icon(resv, &dash_c_ic_alarm, TXT2);
   lv_obj_align(ic, LV_ALIGN_LEFT_MID, 13, 0);
   s_resvName = make_label(resv, tr("예약 없음", "No timer"), &ui_font_xs, TXT2);
   lv_obj_align(s_resvName, LV_ALIGN_LEFT_MID, 38, 0);
   s_resvTime = make_label(resv, "--:--", &ui_font_sm, TXT);
   lv_obj_align(s_resvTime, LV_ALIGN_RIGHT_MID, -12, 0);
+
+  // AI mode: forecast panel over the fan + timer rows (y 112 .. 306)
+  s_aiPanel = make_card_row(card, 112, 194);
+  lv_obj_add_flag(s_aiPanel, LV_OBJ_FLAG_HIDDEN);
+  char head[24];
+  snprintf(head, sizeof(head), tr("%d분 후 예상", "In %d min"), ai_horizon_min());
+  lv_obj_t *h = make_label(s_aiPanel, head, &ui_font_xs, TXT2);
+  lv_obj_set_pos(h, 12, 8);
+  s_aiAcc = make_label(s_aiPanel, tr("준비 중", "Preparing"), &ui_font_tiny, TXT3);
+  lv_obj_align(s_aiAcc, LV_ALIGN_TOP_RIGHT, -10, 11);
+  static const char *const kAiName[6] = {"CO₂", "PM2.5", "PM10", "TVOC", nullptr, nullptr};
+  for (int i = 0; i < 6; i++) {
+    const lv_coord_t y = 38 + i * 25;
+    const char *name = kAiName[i] ? kAiName[i] : (i == 4 ? tr("온도", "Temp") : tr("습도", "Humidity"));
+    lv_obj_t *n = make_label(s_aiPanel, name, &ui_font_tiny, TXT2);
+    lv_obj_set_pos(n, 12, y + 2);
+    s_aiVal[i] = make_label(s_aiPanel, "--", &ui_font_xs, TXT);
+    lv_obj_align(s_aiVal[i], LV_ALIGN_TOP_RIGHT, -12, y);
+  }
 }
 
 // ---- bottom cards: same elements as the A/B bottom bar, pastel pills ----
@@ -576,6 +606,44 @@ void set_heater(bool on, bool running) {
 // Lock icon under the 급기 / 배기 labels while the ERV is locked (잠금).
 void set_lock(bool locked) {
   if (s_lock_icon) lv_obj_set_style_opa(s_lock_icon, locked ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
+}
+
+// ---- AI forecast panel ---------------------------------------------------
+
+void set_ai_forecast(bool show, const bool valid[6], const float value[6], int accuracy_pct, bool ready) {
+  if (!s_aiPanel) return;
+  if (!show) {
+    lv_obj_add_flag(s_aiPanel, LV_OBJ_FLAG_HIDDEN);
+    if (s_fanRow) lv_obj_clear_flag(s_fanRow, LV_OBJ_FLAG_HIDDEN);
+    if (s_resvRow) lv_obj_clear_flag(s_resvRow, LV_OBJ_FLAG_HIDDEN);
+    return;
+  }
+  lv_obj_clear_flag(s_aiPanel, LV_OBJ_FLAG_HIDDEN);
+  if (s_fanRow) lv_obj_add_flag(s_fanRow, LV_OBJ_FLAG_HIDDEN);
+  if (s_resvRow) lv_obj_add_flag(s_resvRow, LV_OBJ_FLAG_HIDDEN);
+
+  static const char *const kUnit[6] = {" ppm", " µg/m³", " µg/m³", " ppb", "°C", "%"};
+  char buf[24];
+  for (int i = 0; i < 6; i++) {
+    if (!s_aiVal[i]) continue;
+    if (!valid || !valid[i]) {
+      lv_label_set_text(s_aiVal[i], "--");
+    } else if (i == 4) {
+      snprintf(buf, sizeof(buf), "%.1f%s", value[i], kUnit[i]);
+      lv_label_set_text(s_aiVal[i], buf);
+    } else {
+      snprintf(buf, sizeof(buf), "%ld%s", lroundf(value[i]), kUnit[i]);
+      lv_label_set_text(s_aiVal[i], buf);
+    }
+  }
+  if (s_aiAcc) {
+    if (ready && accuracy_pct >= 0) {
+      snprintf(buf, sizeof(buf), tr("정확도 %d%%", "Accuracy %d%%"), accuracy_pct);
+      lv_label_set_text(s_aiAcc, buf);
+    } else {
+      lv_label_set_text(s_aiAcc, tr("준비 중", "Preparing"));
+    }
+  }
 }
 
 } // namespace ui_main_screen_v3

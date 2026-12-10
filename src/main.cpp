@@ -36,6 +36,7 @@
 #include "port/i2c_bus.h"
 #include "net/WifiController.h"
 #include "rc/AirIndex.h"
+#include "rc/AiPredict.h"
 #include "port/nvs_util.h"
 #include "rc/AqiTrend.h"
 #include "rc/RcConfig.h"
@@ -297,6 +298,70 @@ static void feedTrend(int aqi) {
   }
 }
 
+// ---- AI mode: 10-minute forecast (rc/AiPredict) --------------------------
+// Latest local readings, sampled once a minute. The model learns all the
+// time (so it is trained when AI mode is picked); the forecast panel on
+// dashboard C shows only in AI mode.
+static RC::SensorCache s_lastCache;
+static int s_lastTvocPpb = -1;
+static bool s_haveCache = false;
+static int s_aiShown = -1;  // panel state on dashboard C (-1 = rebuilt, show again)
+
+static void showAiForecast(bool aiMode) {
+  const ai_predict::Forecast &f = ai_predict::forecast();
+  bool valid[ai_predict::SENSOR_COUNT];
+  float v[ai_predict::SENSOR_COUNT];
+  for (int i = 0; i < ai_predict::SENSOR_COUNT; i++) {
+    valid[i] = f.valid[i];
+    v[i] = f.v[i];
+  }
+  // TVOC is learned in ug/m3 (the B6 value); the screen shows ppb
+  if (valid[ai_predict::TVOC]) {
+    if (s_lastTvocPpb > 0 && s_lastCache.tvoc > 0) v[ai_predict::TVOC] *= (float)s_lastTvocPpb / (float)s_lastCache.tvoc;
+    else valid[ai_predict::TVOC] = false;
+  }
+  ui_main_screen_v3::set_ai_forecast(aiMode, valid, v, f.accuracyPct, f.ready);
+}
+
+static void aiTick() {
+  static uint32_t s_nextMs = 60000;  // first sample 1 min after boot (sensors settled)
+  const RcDto rc = RcController::instance().getState();
+  const bool aiMode = rc.uiMode() == RC::UI_AI;
+  if ((int)aiMode != s_aiShown) {
+    s_aiShown = aiMode;
+    showAiForecast(aiMode);
+  }
+  const uint32_t now = millis();
+  if ((int32_t)(now - s_nextMs) < 0 || !s_haveCache) return;
+  s_nextMs = now + 60000;
+
+  const RC::SensorCache &c = s_lastCache;
+  ai_predict::Inputs in;
+  in.has[ai_predict::CO2] = c.hasCo2 && c.co2 > 0;
+  in.v[ai_predict::CO2] = (float)c.co2;
+  in.has[ai_predict::PM25] = c.hasPm && c.pm25 >= 0;
+  in.v[ai_predict::PM25] = (float)c.pm25;
+  in.has[ai_predict::PM10] = c.hasPm && c.pm10 >= 0;
+  in.v[ai_predict::PM10] = (float)c.pm10;
+  in.has[ai_predict::TVOC] = c.hasVoc && c.tvoc >= 0;
+  in.v[ai_predict::TVOC] = (float)c.tvoc;
+  in.has[ai_predict::TEMP] = c.hasTemp;
+  in.v[ai_predict::TEMP] = c.tempC;
+  in.has[ai_predict::RH] = c.hasTemp;
+  in.v[ai_predict::RH] = c.humidity;
+  in.running = rc.isRunning();
+  in.fan = rc.effectiveVolume();
+  in.bypass = rc.bypass;
+  in.clean = rc.effectiveClean();
+  in.outdoorC = (float)rc.outdoorTemp;
+  in.clock = sensors::hasRtc() && sensors::getYear() >= 2024;
+  in.hour = in.clock ? sensors::getHour24() : 0;
+  in.minute = in.clock ? sensors::getMinute() : 0;
+  ai_predict::sample(in);
+  // Mode / fan from the forecast: waits for the AI protocol table.
+  showAiForecast(aiMode);
+}
+
 // Pushes the RC's own sensor readings into both dashboards (both stay
 // alive, only one is on screen) and into the controller's cache for the
 // B6/B7/B8 replies. TVOC on the wire is ug/m3; the dashboard shows ppb.
@@ -341,6 +406,9 @@ static void refreshLocalSensors() {
                                 sensors::getHour24(), sensors::getMinute());
   }
   RcController::instance().setLocalSensors(cache);
+  s_lastCache = cache;
+  s_lastTvocPpb = tvocPpb;
+  s_haveCache = true;
   const AQI::Result aqi = refreshAirIndex(cache);
   feedTrend(aqi.level == AQI::NONE ? -1 : (int)std::lround(aqi.aqi));
 
@@ -496,6 +564,7 @@ static void buildDashboards() {
   ui_main_screen_v2::create(s_dashB);
   s_dashC = lv_obj_create(NULL);
   ui_main_screen_v3::create(s_dashC);
+  s_aiShown = -1;  // forecast panel built hidden
   s_dashS = lv_obj_create(NULL);
   ui_main_screen_samsung::create(s_dashS);
   ui_dashboard_chrome::set_wifi_connected(WifiController::instance().getState().connected());
@@ -702,6 +771,7 @@ static void appSetup() {
   lv_disp_drv_register(&s_disp_drv);
 
   ui_lang::load();
+  ai_predict::begin();
   buildDashboards();
   buildSettings();
   s_dashIndex = homeDashboard();  // 메인 화면
@@ -824,6 +894,7 @@ static void appLoop() {
   backlight::tick();
 
   if (sensors::poll()) refreshLocalSensors();
+  aiTick();
   RcController::instance().uiTick();
   // timers switch the screen: start timer set -> dim (ERV off, countdown
   // still readable), start timer done -> full, stop timer done -> off
