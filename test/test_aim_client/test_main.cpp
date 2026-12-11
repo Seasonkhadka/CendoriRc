@@ -192,6 +192,80 @@ void test_late_apply_clears_failed() {
   TEST_ASSERT_EQUAL(260, st().setX10());
 }
 
+// ---- Mode / fan ignored by the AC: sent again ----
+
+static int modeWrites() {
+  int n = 0;
+  for (auto &f : g_sim->frames)
+    if (f.tx[1] == 6 && f.tx[3] == R_MODE) n++;
+  return n;
+}
+
+void test_ignored_mode_is_sent_again() {
+  startAndSettle();
+  g_sim->ignoreWrite[R_MODE] = true;
+  g_cli->setMode(Mode::Heat, Source::User, g_clock);
+  runFor(15000);
+  TEST_ASSERT_EQUAL(1, modeWrites());
+  TEST_ASSERT_TRUE(st().applying(R_MODE));  // no "failed" yet
+  g_sim->ignoreWrite[R_MODE] = false;
+  runFor(20000);
+  TEST_ASSERT_EQUAL(2, modeWrites());
+  TEST_ASSERT_EQUAL((int)Mode::Heat, g_sim->reg[R_MODE]);
+  TEST_ASSERT_FALSE(st().applying(R_MODE));
+  TEST_ASSERT_FALSE(st().failedMask & bit(R_MODE));
+  runFor(60000);
+  TEST_ASSERT_EQUAL(2, modeWrites());  // nothing more once it is applied
+}
+
+void test_refused_mode_gives_up() {
+  startAndSettle();
+  g_sim->ignoreWrite[R_MODE] = true;
+  g_cli->setMode(Mode::Heat, Source::User, g_clock);
+  runFor(70000);
+  TEST_ASSERT_TRUE(st().applying(R_MODE));
+  runFor(80000);
+  TEST_ASSERT_EQUAL(AIM_SENDS, modeWrites());
+  TEST_ASSERT_TRUE(st().failedMask & bit(R_MODE));
+  TEST_ASSERT_EQUAL((int)Mode::Cool, (int)st().mode());
+}
+
+void test_no_resend_after_power_off() {
+  startAndSettle();
+  g_sim->ignoreWrite[R_MODE] = true;
+  g_cli->setMode(Mode::Heat, Source::User, g_clock);
+  runFor(8000);
+  g_cli->setPower(false, Source::User, g_clock);
+  runFor(120000);
+  TEST_ASSERT_EQUAL(1, modeWrites());
+  TEST_ASSERT_FALSE(st().applying(R_MODE));
+  TEST_ASSERT_FALSE(st().power());
+}
+
+void test_no_resend_after_handheld_change() {
+  startAndSettle();
+  g_sim->ignoreWrite[R_MODE] = true;
+  g_cli->setMode(Mode::Heat, Source::User, g_clock);
+  runFor(8000);
+  g_sim->reg[R_MODE] = (uint16_t)Mode::Dry;
+  runFor(120000);
+  TEST_ASSERT_EQUAL(1, modeWrites());
+  TEST_ASSERT_EQUAL((int)Mode::Dry, (int)st().mode());
+}
+
+void test_new_choice_replaces_resend() {
+  startAndSettle();
+  g_sim->ignoreWrite[R_MODE] = true;
+  g_cli->setMode(Mode::Heat, Source::User, g_clock);
+  runFor(25000);  // sent twice
+  g_sim->ignoreWrite[R_MODE] = false;
+  g_cli->setMode(Mode::Fan, Source::User, g_clock);
+  runFor(60000);
+  TEST_ASSERT_EQUAL(3, modeWrites());
+  TEST_ASSERT_EQUAL((int)Mode::Fan, g_sim->reg[R_MODE]);
+  TEST_ASSERT_FALSE(st().failedMask & bit(R_MODE));
+}
+
 void test_remote_change_is_displayed() {
   startAndSettle();
   g_sim->reg[R_POWER] = 0;  // someone used the handheld remote
@@ -614,6 +688,11 @@ int main(int, char **) {
   RUN_TEST(test_write_has_priority_over_poll);
   RUN_TEST(test_apply_fails_after_three_readbacks);
   RUN_TEST(test_late_apply_clears_failed);
+  RUN_TEST(test_ignored_mode_is_sent_again);
+  RUN_TEST(test_refused_mode_gives_up);
+  RUN_TEST(test_no_resend_after_power_off);
+  RUN_TEST(test_no_resend_after_handheld_change);
+  RUN_TEST(test_new_choice_replaces_resend);
   RUN_TEST(test_remote_change_is_displayed);
   RUN_TEST(test_temp_limits_by_mode);
   RUN_TEST(test_negative_room_temp);

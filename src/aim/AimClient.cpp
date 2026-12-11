@@ -26,6 +26,9 @@ const Reg kWriteOrder[] = {R_MODE, R_SET, R_FAN, R_SWING, R_PURIFY, R_REMOTE, R_
 
 bool writeOnly(uint8_t r) { return r == R_FILTER_CLR || r == R_BUZZER; }
 
+// Registers the AC may ignore for a while: sent again (AIM_SENDS).
+bool resent(uint8_t r) { return r == R_MODE || r == R_FAN; }
+
 bool inputReg(uint8_t r) { return r == R_COMM || r == R_TYPE || r == R_ROOM || r == R_FILTER || r == R_ERROR; }
 
 bool due(uint32_t now, uint32_t at) { return (int32_t)(now - at) >= 0; }
@@ -164,6 +167,12 @@ void AimClient::setLink(Link l) {
   m_events |= EV_LINK;
 }
 
+bool AimClient::mayResend(uint8_t r) const {
+  return resent(r) && m_sends[r] < AIM_SENDS &&
+         m_state.reg[r] == m_from[r] &&       // else: changed on the AC's own remote
+         (m_state.power() || !m_fromOn[r]);  // else: switched off meanwhile
+}
+
 void AimClient::dropControl() {
   if (m_state.pendingMask) {
     m_state.failedMask |= m_state.pendingMask;
@@ -297,6 +306,7 @@ void AimClient::complete(const Request &req, const uint8_t *rx, size_t rxLen, ui
         m_verifyMask |= bit(r);
         m_vDue[r] = now + AIM_VERIFY_DELAY_MS;
         m_vTries[r] = 0;
+        if (m_sends[r] < 255) m_sends[r]++;
       }
       return;
     }
@@ -310,13 +320,18 @@ void AimClient::complete(const Request &req, const uint8_t *rx, size_t rxLen, ui
         m_verifyMask &= ~bit(r);
         if (r == R_POWER) m_state.powerSinceMs = now;
         m_events |= EV_APPLIED;
-      } else if (++m_vTries[r] >= AIM_VERIFY_TRIES) {
+      } else if (++m_vTries[r] < (mayResend(r) || m_sends[r] > 1 ? AIM_RESEND_TRIES : AIM_VERIFY_TRIES)) {
+        m_vDue[r] = now + AIM_VERIFY_DELAY_MS;
+      } else if (mayResend(r)) {
+        m_verifyMask &= ~bit(r);
+        m_wDirty |= bit(r);
+        m_wVal[r] = m_state.want[r];
+        m_wAt[r] = now - AIM_WRITE_DEBOUNCE_MS;
+      } else {
         m_state.pendingMask &= ~bit(r);
         m_verifyMask &= ~bit(r);
         m_state.failedMask |= bit(r);
         m_events |= EV_APPLY_FAILED;
-      } else {
-        m_vDue[r] = now + AIM_VERIFY_DELAY_MS;
       }
       return;
     }
@@ -350,6 +365,9 @@ Result AimClient::queueWrite(Reg r, uint16_t value, uint32_t now) {
     }
     m_state.pendingMask |= b;
     m_state.want[r] = value;
+    m_sends[r] = 0;
+    m_from[r] = m_state.reg[r];
+    m_fromOn[r] = m_state.power();
   }
   m_wDirty |= b;
   m_wVal[r] = value;

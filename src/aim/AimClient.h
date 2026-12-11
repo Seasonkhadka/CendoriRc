@@ -13,6 +13,8 @@
  *     it is sent AIM_WRITE_DEBOUNCE_MS after the last change.
  *   - A value equal to what the AC has is never sent.
  *   - Read-back AIM_VERIFY_DELAY_MS after the echo, up to AIM_VERIFY_TRIES.
+ *   - Mode / fan only: an ignored write is sent again (AIM_SENDS in all), but
+ *     not after the AC was switched off or took another value by itself.
  *   - Poll cycle every AIM_POLL_MS: 04 0-1 | 03 2-6 | 04 7 | 03 8 | 04 9 |
  *     04 11 | 03 16 (purify only). The cycle stops after the first job
  *     unless reg 0 == 0, so values are only taken while the AIM sees the AC.
@@ -110,6 +112,7 @@ private:
   void setLink(Link l);
   void dropControl();
   void storeReg(uint8_t r, uint16_t v, uint32_t now);
+  bool mayResend(uint8_t r) const;
   bool pollJobEnabled(int i) const;
 
   uint8_t m_addr = AIM_ADDR_DEFAULT;
@@ -135,6 +138,9 @@ private:
   uint32_t m_vDue[REG_COUNT] = {};  // read-back time for pending registers
   uint8_t m_vTries[REG_COUNT] = {};
   uint32_t m_verifyMask = 0;        // echo seen, read-back scheduled
+  uint8_t m_sends[REG_COUNT] = {};  // writes of the pending value so far
+  uint16_t m_from[REG_COUNT] = {};  // AC value when the change was asked
+  bool m_fromOn[REG_COUNT] = {};    // AC was on then
 
   int m_testIdx = -1;
   TestRow m_test[REG_COUNT];

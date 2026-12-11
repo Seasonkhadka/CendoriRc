@@ -40,6 +40,11 @@
 #define AIM_WRITE_DEBOUNCE_MS		400		// quick ▲▲▲: only the last value is sent
 #define AIM_VERIFY_DELAY_MS			2000		// write -> read-back (bench: AC took 5-8 s for mode/fan)
 #define AIM_VERIFY_TRIES			5		// read-backs before "apply failed" (~10 s)
+// Mode / fan: the AC echoes the write but may ignore it (bench 2026-12-11:
+// 6 of 8 changes to or from heat, the same write was taken later). So it is
+// sent again every AIM_RESEND_TRIES read-backs (~20 s), AIM_SENDS times in all.
+#define AIM_RESEND_TRIES			10
+#define AIM_SENDS					4		// ~80 s before "apply failed"
 
 // ---- AC values ----
 #define AIM_TEMP_STEP_X10			10		// ⚠ 5 if the AC accepts 0.5 °C
