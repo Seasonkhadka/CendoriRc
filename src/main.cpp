@@ -4,7 +4,8 @@
  * Panel : T050800480-B8WMN-037    (5.0" 800x480, ST7262 RGB565, 40p CN1)
  *
  * Physical buttons:
- *   POWER   -> toggle LCD backlight, and send AHU power on/off to the PCB
+ *   POWER   -> anything running (ERV or linked AC): all off + LCD off;
+ *              all off: ERV on + LCD on
  *   SETTING -> go to settings
  *   In settings: OK enters the right panel, arrows change values,
  *   OK saves, BACK cancels / leaves. See ui_settings_screen.h.
@@ -622,8 +623,19 @@ static void onButtonPress(touch::Button b) {
       backlight::set(true);
       return;
     }
-    const bool running = rc.isRunning();
-    if (RcController::instance().setPowerState(!running)) {
+    // AC linked: the key is the master switch. ERV or AC running -> both off;
+    // both off -> ERV on (the AC has its own OK 2 s).
+    const aim::AcState ac = AcController::instance().snapshot();
+    const bool acOn = ac.controllable() && ac.power();
+    // Screen off with only the AC running (ERV stop timer): wake it first.
+    if (acOn && !rc.isRunning() && !backlight::isOn()) {
+      backlight::set(true);
+      return;
+    }
+    const bool running = rc.isRunning() || acOn;
+    if (RcController::instance().setPowerState(!running)) {  // refused while locked: the AC stays too
+      if (acOn) AcController::instance().setPower(false);
+      printf("[KEY] Power -> %s\n", !running ? "ERV on" : acOn ? "all off (ERV + AC)" : "ERV off");
       backlight::set(!running);
       if (!running) {  // power on: always start on the user's main dashboard (메인 화면)
         s_dashIndex = homeDashboard();
