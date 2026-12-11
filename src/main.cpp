@@ -30,6 +30,7 @@
 #include "io/plc_link.h"
 #include "io/plc_protocol.h"
 #include "io/rs485_link.h"
+#include "io/screen_slide.h"
 #include "io/sensors.h"
 #include "io/touch_buttons.h"
 #include "io/power_led.h"
@@ -94,7 +95,8 @@ static lv_disp_draw_buf_t s_draw_buf;
 static lv_disp_drv_t s_disp_drv;
 
 static void disp_flush_cb(lv_disp_drv_t *drv, const lv_area_t *area, lv_color_t *color_p) {
-  esp_lcd_panel_draw_bitmap(lcd, area->x1, area->y1, area->x2 + 1, area->y2 + 1, color_p);
+  if (!screen_slide::captureFlush(area, color_p))
+    esp_lcd_panel_draw_bitmap(lcd, area->x1, area->y1, area->x2 + 1, area->y2 + 1, color_p);
   lv_disp_flush_ready(drv);
 }
 
@@ -127,7 +129,8 @@ static void logLvMem(const char *what);
 static void uiRefresh(const RcDto &rc);
 static void refreshLocalSensors();
 
-static void showDashboard() {
+// slideDir: 0 = switch at once, +1 / -1 = slide in from the right / left.
+static void showDashboard(int slideDir = 0) {
   if (s_dashStale) {
     buildDashboards();
     uiRefresh(RcController::instance().getState());
@@ -143,7 +146,9 @@ static void showDashboard() {
   ui_main_screen_v2::dock_trend_card(bOnAc ? ui_main_screen_samsung::mid_row() : nullptr,
                                      ui_main_screen_samsung::left_card_width());
   lv_obj_t *const dash[kDashCount] = {ac ? s_dashS : s_dashA, ac ? s_dashS : s_dashB, s_dashC};
-  if (lv_scr_act() != dash[s_dashIndex]) lv_scr_load(dash[s_dashIndex]);
+  lv_obj_t *const next = dash[s_dashIndex];
+  if (slideDir && backlight::isOn()) screen_slide::load(next, slideDir, plc_protocol::poll);
+  else if (lv_scr_act() != next) lv_scr_load(next);
 }
 
 static bool settingsIsOpen() {
@@ -217,7 +222,7 @@ static void setHomeDashboard(int idx) {
 
 static void stepDashboard(int dir) {
   s_dashIndex = (s_dashIndex + kDashCount + dir) % kDashCount;
-  showDashboard();
+  showDashboard(dir);
 }
 
 // AC link state changed: dashboard A switches between its two forms. The
@@ -786,8 +791,9 @@ static void appSetup() {
   panel_config.data_gpio_nums[15] = (gpio_num_t)LCD_R4;
   panel_config.flags.fb_in_psram = 1;
 
-  if (esp_lcd_new_rgb_panel(&panel_config, &lcd) != ESP_OK ||
-      esp_lcd_panel_reset(lcd) != ESP_OK ||
+  if (esp_lcd_new_rgb_panel(&panel_config, &lcd) != ESP_OK) return;
+  screen_slide::init(lcd);
+  if (esp_lcd_panel_reset(lcd) != ESP_OK ||
       esp_lcd_panel_init(lcd) != ESP_OK) {
     return;
   }
