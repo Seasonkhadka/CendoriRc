@@ -10,6 +10,7 @@
 #include "port/nvs_util.h"
 #include "PlcService.h"
 #include "port/esp_time.h"
+#include "AiProtocol.h"
 #include "RcAuto.h"
 #include "RcConfig.h"
 
@@ -233,6 +234,7 @@ void RcController::markLocalChange() {
 	m_nvsDirty = true;
 	m_lastChangeMs = millis();
 	evaluateAuto();	// 자동 진입 / 해제, 전원 변경
+	evaluateAi();
 }
 
 // 구 RC 2.4.5 / Table 4: 자동 모드에서 RC 가 풍량, 전열 /청정 결정
@@ -255,6 +257,66 @@ bool RcController::evaluateAuto() {
 		m_sensor.hasCo2 ? m_sensor.co2 : -1, m_sensor.hasPm ? m_sensor.pm25 : -1,
 		m_sensor.hasPm ? m_sensor.pm10 : -1);
 	return true;
+}
+
+// AI 모드: 20분 후 예측값 (CO 는 현재값) 을 프로토콜에 넣어 모드 / 풍량 결정
+bool RcController::evaluateAi() {
+	if( !m_dto.aiMode ) {
+		m_dto.aiDecided = false;
+		return false;
+	}
+	const RC::AiForecast& f = m_aiForecast;
+	RC::AiAir a;
+	if( f.hasCo2 || m_sensor.hasCo2 )
+		a.iCo2 = AQI::level(AQI::CO2, roundf(f.hasCo2 ? f.co2 : (float)m_sensor.co2));
+	if( f.hasPm25 || m_sensor.hasPm )
+		a.iPm25 = AQI::level(AQI::PM25, roundf(f.hasPm25 ? f.pm25 : (float)m_sensor.pm25));
+	if( f.hasTvoc || m_sensor.hasVoc )	// ug/m3 -> mg/m3, 0.01 단위 (표)
+		a.iTvoc = AQI::level(AQI::TVOC, roundf((f.hasTvoc ? f.tvoc : (float)m_sensor.tvoc) / 10.0f) / 100.0f);
+	if( m_sensor.hasCo ) a.iCo = AQI::level(AQI::CO, (float)m_sensor.co);
+	if( (f.hasTemp || m_sensor.hasTemp) && (m_dto.rxMask & RC::RX_D5) ) {
+		a.hasTempDiff = true;
+		a.tempDiff = fabsf((f.hasTemp ? f.tempC : m_sensor.tempC) - (float)m_dto.outdoorTemp);
+	}
+	RC::AiDecision d = RC::aiDecide(a);
+	if( a.iCo2 == AQI::NONE && a.iPm25 == AQI::NONE && a.iTvoc == AQI::NONE && a.iCo <= AQI::GOOD )
+		d = { RC::AI_HEAT_EXCHANGE, (uint8_t)RC_AUTO_NO_SENSOR_FAN, "no sensor" };	// 자동 모드와 같음
+	// 기기 설정 > 기능 설정: 이 기기에 없는 모드는 전열환기로 (자동 모드와 같음)
+	if( d.run == RC::AI_BYPASS && !rc_caps::bypass() ) d.run = RC::AI_HEAT_EXCHANGE;
+	if( d.run == RC::AI_RECIRC && !rc_caps::clean() ) {
+		d.run = RC::AI_HEAT_EXCHANGE;
+		if( a.oCo > AQI::GOOD || a.oTvoc > AQI::GOOD || a.oCo2 > AQI::GOOD || a.oPm25 > AQI::NORMAL )
+			d.volume = 0;	// 외기가 나쁨: 환기 대신 정지
+	}
+
+	const bool bypass = d.run == RC::AI_BYPASS, clean = d.run == RC::AI_RECIRC;
+	if( m_dto.aiDecided && d.volume == m_dto.aiVolume && bypass == m_dto.aiBypass && clean == m_dto.aiClean )
+		return false;
+	const uint32_t now = millis();
+	const bool co = a.iCo > AQI::GOOD;	// CO 는 기다리지 않음
+	if( m_dto.aiDecided && !co && now - m_aiChangedMs < RC_AUTO_MIN_HOLD_MS ) return false;
+	m_dto.aiPrevBypass = m_dto.aiDecided && m_dto.aiBypass;
+	m_dto.aiPrevClean = m_dto.aiDecided && m_dto.aiClean;
+	m_dto.aiVolume = d.volume;
+	m_dto.aiBypass = bypass;
+	m_dto.aiClean = clean;
+	m_dto.aiDecided = true;
+	m_aiChangedMs = now;
+	if( RC_CTRL_FLAG_ON_LOCAL_CHANGE ) queueTx(TX_CTRL);
+	LOGI("AI: %s fan=%u (%s; level co2=%d tvoc=%d pm2.5=%d co=%d, dT=%.1f)",
+		bypass ? "bypass" : clean ? "recirculate" : "heat exchange", (unsigned)d.volume, d.why,
+		(int)a.iCo2, (int)a.iTvoc, (int)a.iPm25, (int)a.iCo, a.hasTempDiff ? a.tempDiff : -1.0f);
+	return true;
+}
+
+void RcController::setAiForecast(const RC::AiForecast& f) {
+	bool changed;
+	{
+		Guard g(m_mutex);
+		m_aiForecast = f;
+		changed = evaluateAi();
+	}
+	if( changed ) notifyUi();
 }
 
 bool RcController::setPowerState(bool powerOn) {
@@ -330,8 +392,8 @@ bool RcController::setVolumeState(const std::string& volume) {
 	{
 		Guard g(m_mutex);
 		if( lockedOut(false) ) return false;
-		if( m_dto.autoActive() || m_dto.night || m_dto.pressureActive() ) {
-			LOGW("Fan change ignored: %s", m_dto.night ? "sleep" : (m_dto.pressureActive() ? "pressure" : "auto"));
+		if( m_dto.autoActive() || m_dto.aiActive() || m_dto.night || m_dto.pressureActive() ) {
+			LOGW("Fan change ignored: %s", m_dto.night ? "sleep" : (m_dto.pressureActive() ? "pressure" : "auto / AI"));
 			return false;
 		}
 		m_dto.setVolume((uint8_t)v);	// 풍량만 변경, 모드 유지
@@ -674,6 +736,7 @@ void RcController::setLocalSensors(const RC::SensorCache& sensor) {
 		Guard g(m_mutex);
 		m_sensor = sensor;
 		changed = evaluateAuto();
+		changed = evaluateAi() || changed;
 		changed = evaluatePressureBoost() || changed;
 	}
 	if( changed ) {
@@ -919,6 +982,7 @@ void RcController::handleFrame(const uint8_t frame[6]) {
 		if( changed ) {
 			m_nvsDirty = true;
 			m_lastChangeMs = millis();
+			evaluateAi();
 			evaluateAuto();	// MAIN 이 자동 진입/해제했을 수 있음
 			syncPressureVsp(false);	// MAIN 이 모드를 바꿔 양압/음압이 해제됐을 수 있음
 		}

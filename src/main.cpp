@@ -352,14 +352,27 @@ static void aiTick() {
   in.v[ai_predict::RH] = c.humidity;
   in.running = rc.isRunning();
   in.fan = rc.effectiveVolume();
-  in.bypass = rc.bypass;
+  in.bypass = rc.effectiveBypass();
   in.clean = rc.effectiveClean();
   in.outdoorC = (float)rc.outdoorTemp;
   in.clock = sensors::hasRtc() && sensors::getYear() >= 2024;
   in.hour = in.clock ? sensors::getHour24() : 0;
   in.minute = in.clock ? sensors::getMinute() : 0;
   ai_predict::sample(in);
-  // Mode / fan from the forecast: waits for the AI protocol table.
+  // AI mode: the forecast decides the mode and fan (rc/AiProtocol, in RcController).
+  {
+    const ai_predict::Forecast &f = ai_predict::forecast();
+    RC::AiForecast a;
+    a.hasCo2 = f.valid[ai_predict::CO2];
+    a.co2 = f.v[ai_predict::CO2];
+    a.hasPm25 = f.valid[ai_predict::PM25];
+    a.pm25 = f.v[ai_predict::PM25];
+    a.hasTvoc = f.valid[ai_predict::TVOC];
+    a.tvoc = f.v[ai_predict::TVOC];
+    a.hasTemp = f.valid[ai_predict::TEMP];
+    a.tempC = f.v[ai_predict::TEMP];
+    RcController::instance().setAiForecast(a);
+  }
   showAiForecast(aiMode);
 }
 
@@ -430,6 +443,12 @@ static const char *modeBadge(const RcDto &rc) {
   static_assert(RC::UI_MODE_COUNT == 9, "ui_format mode names");
   if (!rc.isRunning()) return tr("정지", "OFF");
   if (rc.autoActive() && rc.effectiveClean()) return tr("자동 청정", "AUTO CLEAN");  // RC Table 4 result
+  if (rc.aiActive()) {  // what the AI protocol picked
+    if (!rc.effectiveVolume()) return tr("AI 정지", "AI STANDBY");
+    if (rc.effectiveBypass()) return tr("AI 바이패스", "AI BYPASS");
+    if (rc.effectiveClean()) return tr("AI 청정", "AI CLEAN");
+    return tr("AI 전열", "AI VENTILATION");
+  }
   return tr(ui_format::mode_ko(rc.uiMode()), ui_format::mode_en(rc.uiMode()));
 }
 
@@ -443,7 +462,7 @@ static void uiRefresh(const RcDto &rc) {
   ui_main_screen_v2::set_lock(rc.ahuLock);
   ui_main_screen_v3::set_lock(rc.ahuLock);
   ui_main_screen_v3::set_heater(rc.heater, rc.heaterRunning);
-  // power key light: red while the ERV runs, yellow in AI mode
+ 
   power_led::setOn(rc.isRunning(), rc.uiMode() == RC::UI_AI);
 
   // Fire alarm (E5 function bit): alarm popup over the current screen, screen woken up.
@@ -483,6 +502,18 @@ static void uiRefresh(const RcDto &rc) {
       snprintf(detail, sizeof(detail), "%s %u · %s %u m³/h", tr("급기", "Supply"), (unsigned)supM3h,
                tr("배기", "Exhaust"), (unsigned)exhM3h);
     ui_main_screen_v3::set_mode(title, rc.isRunning(), detail);
+  } else if (rc.aiActive() && rc.isRunning()) {  // second line: what the AI picked
+    static const char *fanKo[4] = {"정지", "약", "중", "강"};
+    static const char *fanEn[4] = {"Off", "Low", "Mid", "High"};
+    char detail[40];
+    if (vol == 0)
+      snprintf(detail, sizeof(detail), "%s", tr("정지", "Standby"));
+    else
+      snprintf(detail, sizeof(detail), "%s · %s",
+               rc.effectiveBypass() ? tr("바이패스", "Bypass") : rc.effectiveClean() ? tr("청정", "Clean")
+                                                                : tr("전열", "Ventilation"),
+               tr(fanKo[vol & 3], fanEn[vol & 3]));
+    ui_main_screen_v3::set_mode(tr(modeBtn[uiMode], modeBtnEn[uiMode]), true, detail);
   } else {
     ui_main_screen_v3::set_mode(tr(modeBtn[uiMode], modeBtnEn[uiMode]), rc.isRunning(), "");
   }

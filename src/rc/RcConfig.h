@@ -52,6 +52,10 @@
 #define RC_AUTO_PM_USES_PM10			1		// 미세먼지 상태 = PM2.5 / PM10 중 나쁜 값
 #define RC_AUTO_CLEAN_SETS_CLEAN_BIT	1		// 자동 청정이면 B5 청정 비트 설정
 
+// ---- AI 모드 (AiProtocol) ----
+#define RC_AI_TEMP_DIFF_C				3.0f	// 실내외 온도차가 이 값 이상이면 전열환기, 아니면 바이패스
+#define RC_AI_CO2_BAD_FAN2				1		// 1: 실내 CO2 나쁨도 중풍 환기 (프로토콜 원문은 이 줄이 I_CO - 오타로 봄), 0: 원문 그대로
+
 // ---- 양압 / 음압 모드 (RC 전용, 프로토콜에 없음 - RcPressure) ----
 // MAIN 에는 B5 = 전열 모드 (바이패스 닫힘), 급기 / 배기 풍량 차이는 전열 VSP 표를
 // C5 로 바꿔서 만든다: 약풍 = 설정점, 중풍 = CO2 부스트, 강풍 = 부스트와 같음.

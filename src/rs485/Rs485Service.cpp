@@ -40,7 +40,7 @@ void encodeU16(int v, uint8_t& hi, uint8_t& lo) {
 // B5 D0: Bypass / Mode / Auto / Lock / 팬속도
 uint8_t makeModeByte(const RcDto& dto) {
 	uint8_t d0 = 0;
-	if( dto.bypass ) d0 |= RS485::BYPASS;
+	if( dto.effectiveBypass() ) d0 |= RS485::BYPASS;
 	d0 |= (uint8_t)((dto.mode & 0x07) << RS485::MODE_SHIFT);
 	if( dto.autoActive() ) d0 |= RS485::AUTO;
 	if( dto.ahuLock ) d0 |= RS485::LOCK;

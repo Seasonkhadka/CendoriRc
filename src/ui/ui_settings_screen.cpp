@@ -358,7 +358,7 @@ void fire_airflow() {
   }
   if (fanChanged) {
     const bool pathMode = s_data.ahu_mode == RC::UI_VENTILATION || s_data.ahu_mode == RC::UI_BYPASS;
-    const bool fanByRc = s_data.ahu_mode == RC::UI_AUTO || (pathMode && s_data.vent_sub != 0);
+    const bool fanByRc = s_data.ahu_mode == RC::UI_AUTO || s_data.ahu_mode == RC::UI_AI || (pathMode && s_data.vent_sub != 0);
     if (fanByRc) {
       s_data.ahu_volume = s_snap.ahu_volume;
     } else {

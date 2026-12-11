@@ -58,6 +58,10 @@ float score(Pollutant p, float value) {
 	return mapBands(value, kTable[p], kILo, kIHi, 500);
 }
 
+Level level(Pollutant p, float value) {
+	return levelOf(score(p, value));
+}
+
 Result evaluate(const RC::SensorCache& s) {
 	Result r;
 	float best = 0;

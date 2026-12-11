@@ -37,6 +37,11 @@ namespace AQI {
 	float score(Pollutant p, float value);
 
 	/**
+	 * @brief 오염물질 1개 등급 (표 구간 그대로). TVOC 는 mg/m3
+	 */
+	Level level(Pollutant p, float value);
+
+	/**
 	 * @brief 룸콘 센서값으로 지수 계산 (TVOC / CO 는 RcConfig 설정에 따라 제외)
 	 */
 	Result evaluate(const RC::SensorCache& s);

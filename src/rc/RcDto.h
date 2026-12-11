@@ -64,6 +64,17 @@ namespace RC {
 		bool hasCo = false;
 		int co = 0;			// ppm
 	} SensorCache;
+
+	/**
+	 * @brief AI 모드 판단용 예측값 (ai_predict), has = false 면 현재 센서값 사용
+	 */
+	struct AiForecast {
+		bool hasCo2 = false, hasPm25 = false, hasTvoc = false, hasTemp = false;
+		float co2 = 0;		// ppm
+		float pm25 = 0;		// ug/m3
+		float tvoc = 0;		// ug/m3
+		float tempC = 0;
+	};
 }
 
 /**
@@ -111,6 +122,12 @@ public:
 	// ---- 자동 모드 결과 (RC 계산, 저장 안 함) ----
 	uint8_t autoVolume;	// Table 4 풍량 (0: 정지)
 	bool autoClean;		// Table 4 청정 여부
+	bool aiDecided;		// AI 모드 결과 있음 (AiProtocol) - 아래 값으로 운전
+	uint8_t aiVolume;		// 0: 정지
+	bool aiBypass;
+	bool aiClean;			// 내부순환
+	bool aiPrevBypass;		// 직전 결과: 늦게 온 MAIN 보고 (E5) 를 다른 조작으로 보지 않게
+	bool aiPrevClean;
 	bool pressBoost;		// 양압/음압 CO2 부스트 동작 중 (RC 계산, 저장 안 함)
 
 	// ---- MAIN 수신값 (표시 전용) ----
@@ -186,6 +203,11 @@ public:
 	bool autoActive() const;
 
 	/**
+	 * @brief AI 모드이고 AI 가 모드 / 풍량을 정함 (AiProtocol)
+	 */
+	bool aiActive() const;
+
+	/**
 	 * @brief 양압 / 음압 모드 동작 중 (설정점 있음)
 	 */
 	bool pressureActive() const;
@@ -234,6 +256,11 @@ public:
 	 * @brief 실제 송신 청정 비트: 자동 -> autoClean, 그 외 clean
 	 */
 	bool effectiveClean() const;
+
+	/**
+	 * @brief 실제 송신 바이패스 비트: AI -> aiBypass, 그 외 bypass
+	 */
+	bool effectiveBypass() const;
 
 	/**
 	 * @brief D5 / E5 반영. E5 는 FE 아닌 필드만 적용

@@ -28,6 +28,12 @@ RcDto::RcDto() {
 	hoodLink = false;
 	autoVolume = 1;
 	autoClean = false;
+	aiDecided = false;
+	aiVolume = 1;
+	aiBypass = false;
+	aiClean = false;
+	aiPrevBypass = false;
+	aiPrevClean = false;
 	pressBoost = false;
 	extTemp = 0;
 	extHumidity = 0;
@@ -82,6 +88,12 @@ RcDto& RcDto::operator=(const RcDto& other) {
 	vspBpSupplyH = other.vspBpSupplyH;
 	autoVolume = other.autoVolume;
 	autoClean = other.autoClean;
+	aiDecided = other.aiDecided;
+	aiVolume = other.aiVolume;
+	aiBypass = other.aiBypass;
+	aiClean = other.aiClean;
+	aiPrevBypass = other.aiPrevBypass;
+	aiPrevClean = other.aiPrevClean;
 	pressBoost = other.pressBoost;
 
 	errCode = other.errCode;
@@ -171,6 +183,7 @@ bool RcDto::applyUiMode(RC::UiMode m) {
 	clean = false;
 	autoDrive = false;
 	aiMode = false;
+	aiDecided = false;
 	pressure = RC::PRESS_NONE;
 	pressBoost = false;
 	switch( m ) {
@@ -220,6 +233,10 @@ bool RcDto::autoActive() const {
 	return autoDrive && !aiMode;
 }
 
+bool RcDto::aiActive() const {
+	return aiMode && aiDecided;
+}
+
 bool RcDto::pressureActive() const {
 	const RC::PressureSetup* p = pressureSetup(pressure);
 	return p && p->valid;
@@ -263,7 +280,7 @@ void RcDto::currentVsp(uint8_t& supplyVsp, uint8_t& exhaustVsp) const {
 	uint8_t s[3], e[3];
 	if( pressureActive() && pressureVspTable(true, s[0], s[1], s[2]) ) {
 		pressureVspTable(false, e[0], e[1], e[2]);
-	} else if( bypass ) {
+	} else if( effectiveBypass() ) {
 		s[0] = vspBpSupplyL; s[1] = vspBpSupplyM; s[2] = vspBpSupplyH;
 		e[0] = vspBpExhaustL; e[1] = vspBpExhaustM; e[2] = vspBpExhaustH;
 	} else {
@@ -315,15 +332,26 @@ uint8_t RcDto::effectiveVolume() const {
 	// 양압/음압: 전열 VSP 표 약풍 = 설정점, 중풍 = CO2 부스트 (RcController C5)
 	if( pressureActive() ) return pressBoost ? 2 : 1;
 	if( autoActive() ) return autoVolume;
+	if( aiActive() ) return aiVolume;
 	return volume;
 }
 
 bool RcDto::effectiveClean() const {
 	if( autoActive() ) return RC_AUTO_CLEAN_SETS_CLEAN_BIT && autoClean;
+	if( aiActive() ) return aiClean;
 	return clean;
 }
 
+bool RcDto::effectiveBypass() const {
+	return aiActive() ? aiBypass : bypass;
+}
+
 void RcDto::dropRcModesIfOverridden() {
+	// AI 가 정한 바이패스 / 청정을 MAIN 이 되돌려 보고한 것: AI 모드 유지
+	if( aiActive() ) {
+		if( aiBypass || aiPrevBypass ) bypass = false;
+		if( aiClean || aiPrevClean ) clean = false;
+	}
 	if( aiMode && (bypass || clean || autoDrive != (bool)AI_SETS_AUTO_BIT) ) {
 		aiMode = false;
 	}
@@ -390,6 +418,7 @@ bool RcDto::structConverter(const PLC::d5e5b5& packet) {
 		}
 	}
 	dropRcModesIfOverridden();
+	if( before.aiActive() && aiActive() ) volume = before.volume;	// AI 풍량 보고: 사용자 풍량 유지
 	return !sameSettings(before);
 }
 
@@ -469,7 +498,7 @@ bool RcDto::structConverter(const PLC::a6& packet) {
 
 uint8_t RcDto::makeB5Func(bool ctrlFlag) const {
 	return static_cast<uint8_t>(
-		(bypass    ? PLC::BYPASS_B5    : 0) |
+		(effectiveBypass() ? PLC::BYPASS_B5 : 0) |
 		(heater    ? PLC::HEATER_B5    : 0) |
 		(ctrlFlag  ? PLC::CTRL_FLAG_B5 : 0) |
 		(effectiveClean() ? PLC::CLEAN_B5 : 0) |
