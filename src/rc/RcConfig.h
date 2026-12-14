@@ -55,7 +55,6 @@
 // ---- AI 모드 (AiProtocol) ----
 #define RC_AI_TEMP_DIFF_C				3.0f	// 실내외 온도차가 이 값 이상이면 전열환기, 아니면 바이패스
 #define RC_AI_CO2_BAD_FAN2				1		// 1: 실내 CO2 나쁨도 중풍 환기 (프로토콜 원문은 이 줄이 I_CO - 오타로 봄), 0: 원문 그대로
-#define RC_AI_START_MS					60000	// AI 모드 시작: 이 시간 동안 전열 + 풍량 0, 그 뒤 프로토콜
 
 // ---- 양압 / 음압 모드 (RC 전용, 프로토콜에 없음 - RcPressure) ----
 // MAIN 에는 B5 = 전열 모드 (바이패스 닫힘), 급기 / 배기 풍량 차이는 전열 VSP 표를

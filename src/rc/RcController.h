@@ -203,7 +203,6 @@ private:
 	bool m_autoValid = false;		// 자동 결과 계산됨 (자동 진입 시 false -> 즉시 계산)
 	RC::AiForecast m_aiForecast;	// 20분 후 예측 (없는 값은 현재 센서값)
 	uint32_t m_aiChangedMs = 0;		// 마지막 AI 결과 변경 시각
-	uint32_t m_aiStartMs = 0;		// AI 시작 (전열 + 풍량 0) 시각
 	uint32_t m_autoChangedMs = 0;	// 마지막 자동 결과 변경 시각
 	uint32_t m_co2LowMs;		// CO2 < 해제 기준 시작 시각 (0: 아님)
 	bool m_nvsDirty;

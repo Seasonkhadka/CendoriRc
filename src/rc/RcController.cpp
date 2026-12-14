@@ -289,27 +289,11 @@ bool RcController::evaluateAi() {
 			d.volume = 0;	// 외기가 나쁨: 환기 대신 정지
 	}
 
-	const uint32_t now = millis();
-	const bool co = a.iCo > AQI::GOOD;	// CO 는 기다리지 않음
-	// AI 모드 시작: 먼저 전열 + 풍량 0, RC_AI_START_MS 뒤부터 프로토콜 (CO 는 바로 프로토콜)
-	if( !m_dto.aiDecided && !co ) {
-		m_dto.aiPrevBypass = false;
-		m_dto.aiPrevClean = false;
-		m_dto.aiVolume = 0;
-		m_dto.aiBypass = false;
-		m_dto.aiClean = false;
-		m_dto.aiDecided = true;
-		m_aiChangedMs = now;
-		m_aiStartMs = now;
-		if( RC_CTRL_FLAG_ON_LOCAL_CHANGE ) queueTx(TX_CTRL);
-		LOGI("AI: start heat exchange fan=0, protocol in %u s", (unsigned)(RC_AI_START_MS / 1000));
-		return true;
-	}
-	if( !co && now - m_aiStartMs < RC_AI_START_MS ) return false;
-
 	const bool bypass = d.run == RC::AI_BYPASS, clean = d.run == RC::AI_RECIRC;
 	if( m_dto.aiDecided && d.volume == m_dto.aiVolume && bypass == m_dto.aiBypass && clean == m_dto.aiClean )
 		return false;
+	const uint32_t now = millis();
+	const bool co = a.iCo > AQI::GOOD;	// CO 는 기다리지 않음
 	if( m_dto.aiDecided && !co && now - m_aiChangedMs < RC_AUTO_MIN_HOLD_MS ) return false;
 	m_dto.aiPrevBypass = m_dto.aiDecided && m_dto.aiBypass;
 	m_dto.aiPrevClean = m_dto.aiDecided && m_dto.aiClean;
@@ -391,6 +375,14 @@ bool RcController::setModeState(const std::string& mode) {
 		}
 		const bool exh = m_dto.exhaust, sup = m_dto.supply;
 		m_dto.applyUiMode(m);	// 모드 비트만 변경, 풍량/전원/잠금/히터 유지
+		if( m == RC::UI_AI ) {	// AI 선택: 먼저 전열 + 풍량 0 전송, 그 뒤 프로토콜
+			m_dto.aiVolume = 0;
+			m_dto.aiBypass = false;
+			m_dto.aiClean = false;
+			m_dto.aiDecided = true;
+			m_aiChangedMs = millis();
+			LOGI("AI: selected -> heat exchange fan=0");
+		}
 		if( (exh != m_dto.exhaust || sup != m_dto.supply) && RC_SEND_FUNCTION_FRAME ) queueTx(TX_FUNC);
 		markLocalChange();
 		syncPressureVsp(true);	// 양압/음압 표 전송, 또는 다른 모드면 원래 표로 복귀
