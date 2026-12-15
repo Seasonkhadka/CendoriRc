@@ -11,6 +11,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
+#include "aim/AcController.h"
 
 namespace ai_log {
 
@@ -177,6 +178,16 @@ void command(char* line) {
 	}
 }
 
+// "aim off" / "aim auto": 삼성 연동 끄기 / 자동, PLC health 비교 시험용.
+// 부팅하면 다시 AUTO (AcController::loadCfg 가 AUTO 로 고정).
+void aimCommand(const char* line) {
+	AcController& ac = AcController::instance();
+	if( !strcmp(line, "aim off") ) ac.setLinkMode(AcController::LinkMode::Off);
+	else if( !strcmp(line, "aim auto") ) ac.setLinkMode(AcController::LinkMode::Auto);
+	else printf("[AIM] console: \"aim off\" or \"aim auto\" (now %s, back to AUTO at boot)\n",
+				AcController::linkModeName(ac.linkMode()));
+}
+
 // 시리얼 콘솔 (UART0) 한 줄씩. 로그 출력 (printf) 은 그대로.
 void consoleTask(void*) {
 	char line[48];
@@ -187,6 +198,7 @@ void consoleTask(void*) {
 		if( ch == '\r' || ch == '\n' ) {
 			line[len] = 0;
 			if( !strncmp(line, "ailog", 5) ) command(line);
+			else if( !strncmp(line, "aim", 3) ) aimCommand(line);
 			len = 0;
 		} else if( len < (int)sizeof(line) - 1 ) {
 			line[len++] = (char)ch;

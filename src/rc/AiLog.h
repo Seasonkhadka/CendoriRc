@@ -17,6 +17,7 @@
  *   ailog N        마지막 N 개만
  *   ailog info     저장 개수 / 용량
  *   ailog clear    전체 삭제
+ *   aim off / aim auto   삼성 연동 끄기 / 자동 (PLC health 시험용, 부팅하면 AUTO)
  */
 namespace ai_log {
 
