@@ -393,7 +393,7 @@ bool RcController::setModeState(const std::string& mode) {
 
 bool RcController::setVolumeState(const std::string& volume) {
 	long v = 0;
-	if( !parseUint(volume, 1, RC::VOLUME_MAX, v) ) {	// UI 는 0 을 쓰지 않음 (정지 = 전원 Off)
+	if( !parseUint(volume, 0, RC::VOLUME_MAX, v) ) {	// 0 = 풍량 0 (대시보드 설정 + ▲ 키). UI 화면은 1~3
 		LOGE("Volume out of range: %s", volume.c_str());
 		return false;
 	}

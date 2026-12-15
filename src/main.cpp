@@ -693,6 +693,10 @@ static void onLanguageChanged() {
   logLvMem("after settings rebuild");
 }
 
+// Dashboard Setting key: settings open on release, so Setting + ▲ pressed
+// together (either first) can set the fan to 0 instead (appLoop).
+static bool s_settingPending = false;
+
 static void onButtonPress(touch::Button b) {
   // Power toggles the LCD and sends the matching AHU command (any screen).
   if (b == touch::Button::Power) {
@@ -753,12 +757,13 @@ static void onButtonPress(touch::Button b) {
     return;
   }
 
-  // Dashboard. Dashboard A's AC split form uses Up / Down / OK / Back itself.
+  // Dashboard. Setting + ▲ together: fan 0 (appLoop), ▲ not used for anything else.
+  if (b == touch::Button::Up && touch::isPressed(touch::Button::Setting)) return;
+  // Dashboard A's AC split form uses Up / Down / OK / Back itself.
   if (s_dashIndex <= 1 && samsungActive() && ui_main_screen_samsung::handle_key(b)) return;  // A or B with the AC
   switch (b) {
     case touch::Button::Setting:
-      lv_scr_load(s_settingsScreen);
-      ui_settings_screen::on_show();  // preview = live state, not the last draw
+      s_settingPending = true;  // opens on release unless ▲ joins (appLoop)
       break;
     case touch::Button::Left:
       stepDashboard(-1);
@@ -946,6 +951,21 @@ static void appLoop() {
     } else if (dir >= 0 && (int32_t)(now - s_nextRepeat) >= 0) {
       s_nextRepeat = now + (now - s_heldSince >= 2000 ? 60 : 150);
       if (ui_settings_screen::key_repeats(dir)) onButtonPress(kArrows[dir]);
+    }
+  }
+
+  // Setting + ▲ on a dashboard: fan speed 0. Setting alone: settings on release.
+  if (s_settingPending) {
+    if (settingsIsOpen()) {
+      s_settingPending = false;
+    } else if (touch::isPressed(touch::Button::Setting) && touch::isPressed(touch::Button::Up)) {
+      s_settingPending = false;
+      const bool ok = RcController::instance().setVolumeState("0");
+      printf("[KEY] Setting+Up -> fan 0%s\n", ok ? "" : " (refused)");
+    } else if (!touch::isPressed(touch::Button::Setting)) {
+      s_settingPending = false;
+      lv_scr_load(s_settingsScreen);
+      ui_settings_screen::on_show();  // preview = live state, not the last draw
     }
   }
 
