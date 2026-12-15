@@ -33,7 +33,7 @@ lv_obj_t *s_lock_icon = nullptr;  // under the 급기 / 배기 labels, visible w
 lv_obj_t *s_reservation_label = nullptr;
 lv_obj_t *s_resv_row = nullptr;  // invisible while no timer is set
 lv_obj_t *s_mode_badge_label = nullptr;
-ui_ai_panel::Panel s_ai;  // AI mode: forecast panel in place of the fan gauges + timer row
+ui_ai_panel::Panel s_ai;  // AI mode: forecast table under the fan rings (timer row hidden)
 
 // ---- style helpers (plain / row / label shared: ui_widgets.h) ----
 
@@ -251,7 +251,7 @@ void build_card_climate(lv_obj_t *parent) {
   lv_obj_set_style_opa(resv, LV_OPA_TRANSP, 0);
   s_resv_row = resv;
 
-  ui_ai_panel::build(s_ai, card, 194, fans, resv);
+  ui_ai_panel::build_compact(s_ai, card, fans, 170, 158, resv);
 }
 
 } // namespace

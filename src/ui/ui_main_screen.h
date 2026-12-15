@@ -30,8 +30,8 @@ void set_reservation(int type, int minutes);
 // Lock icon under the 급기 / 배기 labels while the ERV is locked (잠금).
 void set_lock(bool locked);
 
-// AI mode only: the 20-minute forecast panel replaces the fan gauges and
-// timer row (as on dashboard C). valid / value in ai_predict order.
+// AI mode only: the 20-minute forecast table under the fan rings (the timer
+// row hides). valid / value in ai_predict order.
 void set_ai_forecast(bool show, const bool valid[6], const float value[6], int accuracy_pct, bool ready);
 
 } // namespace ui_main_screen
