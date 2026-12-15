@@ -15,11 +15,9 @@ using ui_widgets::make_plain;
 
 namespace ui_ai_panel {
 
-void build(Panel &p, lv_obj_t *parent, lv_coord_t h, lv_obj_t *fans, lv_obj_t *timer_row) {
-  p.hide[0] = fans;
-  p.hide[1] = timer_row;
+void build(Panel &p, lv_obj_t *parent, lv_coord_t w, lv_coord_t h) {
   lv_obj_t *o = make_plain(parent);
-  lv_obj_set_size(o, LV_PCT(100), h);
+  lv_obj_set_size(o, w, h);
   lv_obj_set_style_bg_color(o, c(CARD_BG_ALT), 0);
   lv_obj_set_style_bg_opa(o, LV_OPA_COVER, 0);
   lv_obj_set_style_radius(o, 12, 0);
@@ -45,28 +43,25 @@ void build(Panel &p, lv_obj_t *parent, lv_coord_t h, lv_obj_t *fans, lv_obj_t *t
   }
 }
 
-void build_compact(Panel &p, lv_obj_t *parent, lv_obj_t *fans, lv_coord_t fans_h, lv_coord_t fans_ai_h,
-                   lv_obj_t *timer_row) {
-  p.hide[0] = timer_row;
-  p.shrink = fans;
-  p.shrinkH[0] = fans_h;
-  p.shrinkH[1] = fans_ai_h;
+// 52 px: border 1 + pad 2 + header 14 + 2 rows x 16 (font line heights) + pad 2 + border 1
+void build_compact(Panel &p, lv_obj_t *parent, lv_obj_t *timer_row) {
+  p.hide = timer_row;
   lv_obj_t *o = make_plain(parent);
-  lv_obj_set_size(o, LV_PCT(100), LV_SIZE_CONTENT);
+  lv_obj_set_size(o, LV_PCT(100), 52);
   lv_obj_set_style_bg_color(o, c(CARD_BG_ALT), 0);
   lv_obj_set_style_bg_opa(o, LV_OPA_COVER, 0);
   lv_obj_set_style_radius(o, 10, 0);
   lv_obj_set_style_border_width(o, 1, 0);
   lv_obj_set_style_border_color(o, c(BORDER), 0);
   lv_obj_set_style_pad_hor(o, 10, 0);
-  lv_obj_set_style_pad_ver(o, 3, 0);
+  lv_obj_set_style_pad_ver(o, 2, 0);
   lv_obj_set_flex_flow(o, LV_FLEX_FLOW_ROW_WRAP);
   lv_obj_set_flex_align(o, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
   lv_obj_add_flag(o, LV_OBJ_FLAG_HIDDEN);
   p.root = o;
 
   // header: "20분 후 예상" left, accuracy right
-  lv_obj_t *head = ui_widgets::make_row(o, LV_PCT(100), 16, 0);
+  lv_obj_t *head = ui_widgets::make_row(o, LV_PCT(100), 14, 0);
   lv_obj_set_flex_align(head, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
   char text[24];
   snprintf(text, sizeof(text), tr("%d분 후 예상", "In %d min"), ai_predict::kHorizonMin);
@@ -77,7 +72,7 @@ void build_compact(Panel &p, lv_obj_t *parent, lv_obj_t *fans, lv_coord_t fans_h
   static const char *const kName[6] = {"CO₂", "PM2.5", "PM10", "TVOC", nullptr, nullptr};
   for (int i = 0; i < 6; i++) {
     const char *name = kName[i] ? kName[i] : (i == 4 ? tr("온도", "Temp") : tr("습도", "RH"));
-    lv_obj_t *cell = ui_widgets::make_row(o, LV_PCT(33), 19, 4);
+    lv_obj_t *cell = ui_widgets::make_row(o, LV_PCT(33), 16, 4);
     make_label(cell, name, &ui_font_tiny, TEXT_DIM);
     p.val[i] = make_label(cell, "--", &ui_font_xs, TEXT_PRIMARY);
   }
@@ -85,12 +80,10 @@ void build_compact(Panel &p, lv_obj_t *parent, lv_obj_t *fans, lv_coord_t fans_h
 
 void set(Panel &p, bool show, const bool valid[6], const float value[6], int accuracy_pct, bool ready) {
   if (!p.root) return;
-  for (lv_obj_t *o : p.hide) {
-    if (!o) continue;
-    if (show) lv_obj_add_flag(o, LV_OBJ_FLAG_HIDDEN);
-    else lv_obj_clear_flag(o, LV_OBJ_FLAG_HIDDEN);
+  if (p.hide) {
+    if (show) lv_obj_add_flag(p.hide, LV_OBJ_FLAG_HIDDEN);
+    else lv_obj_clear_flag(p.hide, LV_OBJ_FLAG_HIDDEN);
   }
-  if (p.shrink) lv_obj_set_height(p.shrink, p.shrinkH[show ? 1 : 0]);
   if (!show) {
     lv_obj_add_flag(p.root, LV_OBJ_FLAG_HIDDEN);
     return;

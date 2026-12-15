@@ -26,7 +26,7 @@ lv_obj_t *s_resv_row = nullptr;  // invisible while no timer is set
 lv_obj_t *s_tooltip_temp_label = nullptr;
 lv_obj_t *s_tooltip_rh_label = nullptr;
 lv_obj_t *s_mode_badge_label = nullptr;
-ui_ai_panel::Panel s_ai;  // AI mode: forecast panel in place of the fan meters + timer row
+ui_ai_panel::Panel s_ai;  // AI mode: forecast panel beside the fan meters
 lv_obj_t *s_aqi_num_label = nullptr;
 lv_obj_t *s_aqi_status_label = nullptr;
 lv_obj_t *s_trend_dot = nullptr;
@@ -326,7 +326,10 @@ void build_ventilation_card(lv_obj_t *parent) {
   ui_icons::refresh(pill, 18, c(BADGE_TEXT));
   s_mode_badge_label = make_label(pill, tr("전열 모드", "VENTILATION"), &ui_font_sm, BADGE_TEXT);
 
-  lv_obj_t *fans = build_fan_diagram(card);
+  // fan meters, and in AI mode the forecast panel beside them
+  lv_obj_t *mid = make_row(card, LV_PCT(100), LV_PCT(100), 10);
+  lv_obj_set_flex_grow(mid, 1);
+  build_fan_diagram(mid);
 
   lv_obj_t *resv = make_row(card, LV_PCT(100), 24, 6);
   lv_obj_set_flex_grow(resv, 0);
@@ -336,7 +339,7 @@ void build_ventilation_card(lv_obj_t *parent) {
   lv_obj_set_style_opa(resv, LV_OPA_TRANSP, 0);  // shown only while a timer is set
   s_resv_row = resv;
 
-  ui_ai_panel::build(s_ai, card, 194, fans, resv);
+  ui_ai_panel::build(s_ai, mid, 190, LV_PCT(100));  // meters need ~145 px (English) of the 352
 }
 
 } // namespace

@@ -241,7 +241,7 @@ void build_card_climate(lv_obj_t *parent) {
   ui_icons::refresh(pill, 18, c(BADGE_TEXT));
   s_mode_badge_label = make_label(pill, tr("전열 모드", "VENTILATION"), &ui_font_sm, BADGE_TEXT);
 
-  lv_obj_t *fans = build_fan_diagram(card);
+  build_fan_diagram(card);
 
   // Timer row: shown only while a start / stop timer is set (set_reservation)
   lv_obj_t *resv = make_row(card, LV_PCT(100), 24, 6);
@@ -251,7 +251,8 @@ void build_card_climate(lv_obj_t *parent) {
   lv_obj_set_style_opa(resv, LV_OPA_TRANSP, 0);
   s_resv_row = resv;
 
-  ui_ai_panel::build_compact(s_ai, card, fans, 170, 158, resv);
+  // pill 32 + 8 + fans 170 + 8 + table 52 = 270 of the card's 272 px
+  ui_ai_panel::build_compact(s_ai, card, resv);
 }
 
 } // namespace

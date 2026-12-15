@@ -463,18 +463,7 @@ static const char *modeBadge(const RcDto &rc) {
 static void uiRefresh(const RcDto &rc) {
   // Shown from RcDto only - the same values the next B5 carries (sleep -> low;
   // auto -> the fan / clean the ERV itself chose and reported).
-  // A / B badge: in AI mode also the fan the AI picked (their fan gauges are hidden, like C)
-  char abBadge[48];
-  {
-    static const char *fanKo[4] = {"정지", "약", "중", "강"};
-    static const char *fanEn[4] = {"Off", "Low", "Mid", "High"};
-    const uint8_t v = rc.effectiveVolume();
-    if (rc.aiActive() && rc.isRunning() && v > 0)
-      snprintf(abBadge, sizeof(abBadge), "%s · %s", modeBadge(rc), tr(fanKo[v & 3], fanEn[v & 3]));
-    else
-      snprintf(abBadge, sizeof(abBadge), "%s", modeBadge(rc));
-  }
-  ui_main_screen::set_mode_badge(abBadge);
+  ui_main_screen::set_mode_badge(modeBadge(rc));
   ui_dashboard_chrome::set_heater(rc.heater, rc.heaterRunning);
   ui_main_screen::set_lock(rc.ahuLock);
   ui_main_screen_v2::set_lock(rc.ahuLock);
@@ -490,7 +479,7 @@ static void uiRefresh(const RcDto &rc) {
     s_fire = rc.fireAlarm;
     ui_alarm::set_fire(rc.fireAlarm);
   }
-  ui_main_screen_v2::set_mode_badge(abBadge);
+  ui_main_screen_v2::set_mode_badge(modeBadge(rc));
   ui_main_screen_samsung::set_erv(rc, modeBadge(rc));
   const uint8_t vol = rc.effectiveVolume();
   ui_main_screen::set_fan_level(vol);
