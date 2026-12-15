@@ -7,6 +7,7 @@
 #include "ui_lang.h"
 #include "ui_fan_fill.h"
 #include "ui_format.h"
+#include "ui_ai_panel.h"
 
 #include <stdio.h>
 
@@ -32,6 +33,7 @@ lv_obj_t *s_lock_icon = nullptr;  // under the 급기 / 배기 labels, visible w
 lv_obj_t *s_reservation_label = nullptr;
 lv_obj_t *s_resv_row = nullptr;  // invisible while no timer is set
 lv_obj_t *s_mode_badge_label = nullptr;
+ui_ai_panel::Panel s_ai;  // AI mode: forecast panel in place of the fan gauges + timer row
 
 // ---- style helpers (plain / row / label shared: ui_widgets.h) ----
 
@@ -239,7 +241,7 @@ void build_card_climate(lv_obj_t *parent) {
   ui_icons::refresh(pill, 18, c(BADGE_TEXT));
   s_mode_badge_label = make_label(pill, tr("전열 모드", "VENTILATION"), &ui_font_sm, BADGE_TEXT);
 
-  build_fan_diagram(card);
+  lv_obj_t *fans = build_fan_diagram(card);
 
   // Timer row: shown only while a start / stop timer is set (set_reservation)
   lv_obj_t *resv = make_row(card, LV_PCT(100), 24, 6);
@@ -248,6 +250,8 @@ void build_card_climate(lv_obj_t *parent) {
   s_reservation_label = make_label(resv, "", &ui_font_sm, TEXT_SECONDARY);
   lv_obj_set_style_opa(resv, LV_OPA_TRANSP, 0);
   s_resv_row = resv;
+
+  ui_ai_panel::build(s_ai, card, 194, fans, resv);
 }
 
 } // namespace
@@ -326,6 +330,10 @@ void set_fan_vsp(int supply_units, int exhaust_units) {
 
 void set_reservation(int type, int minutes) {
   ui_format::timer_row(s_resv_row, s_reservation_label, type, minutes);
+}
+
+void set_ai_forecast(bool show, const bool valid[6], const float value[6], int accuracy_pct, bool ready) {
+  ui_ai_panel::set(s_ai, show, valid, value, accuracy_pct, ready);
 }
 
 // Lock icon under the 급기 / 배기 labels while the ERV is locked (잠금).

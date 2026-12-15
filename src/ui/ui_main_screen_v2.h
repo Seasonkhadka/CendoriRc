@@ -43,4 +43,8 @@ void set_trend(const int values[], int count, int now_min_of_day);
 // Lock icon under the 급기 / 배기 labels while the ERV is locked (잠금).
 void set_lock(bool locked);
 
+// AI mode only: the 20-minute forecast panel replaces the fan meters and
+// timer row (as on dashboard C). valid / value in ai_predict order.
+void set_ai_forecast(bool show, const bool valid[6], const float value[6], int accuracy_pct, bool ready);
+
 } // namespace ui_main_screen_v2
