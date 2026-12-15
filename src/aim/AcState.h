@@ -75,6 +75,7 @@ struct AcState {
   uint32_t pendingMask = 0;          // "Applying…": want[] not confirmed yet
   uint16_t want[REG_COUNT] = {};
   uint32_t failedMask = 0;           // last apply gave up (cleared by the next change)
+  uint32_t refusedMask = 0;          // part of failedMask: cool <-> heat refused after all retries
   uint32_t unsupportedMask = 0;      // AIM answered with an exception
   uint32_t powerSinceMs = 0;         // last power change seen (compressor protection)
 

@@ -15,6 +15,8 @@
  *   - Read-back AIM_VERIFY_DELAY_MS after the echo, up to AIM_VERIFY_TRIES.
  *   - Mode / fan only: an ignored write is sent again (AIM_SENDS in all), but
  *     not after the AC was switched off or took another value by itself.
+ *     Cool <-> heat: AIM_CHANGEOVER_SENDS, AIM_CHANGEOVER_GAP_MS apart, then
+ *     refusedMask ("변경 불가"). Fan while heating: sent once, no retries.
  *   - Poll cycle every AIM_POLL_MS: 04 0-1 | 03 2-6 | 04 7 | 03 8 | 04 9 |
  *     04 11 | 03 16 (purify only). The cycle stops after the first job
  *     unless reg 0 == 0, so values are only taken while the AIM sees the AC.
@@ -78,6 +80,8 @@ public:
     return e;
   }
   const Stats &stats() const { return m_stats; }
+  uint8_t sends(uint8_t r) const { return r < REG_COUNT ? m_sends[r] : 0; }        // for the log
+  uint8_t sendsMax(uint8_t r) const { return r < REG_COUNT ? m_sendsMax[r] : 0; }
 
   // ---- Control (only while controllable) ----
   Result setPower(bool on, Source s, uint32_t now);
@@ -139,6 +143,9 @@ private:
   uint8_t m_vTries[REG_COUNT] = {};
   uint32_t m_verifyMask = 0;        // echo seen, read-back scheduled
   uint8_t m_sends[REG_COUNT] = {};  // writes of the pending value so far
+  uint8_t m_sendsMax[REG_COUNT] = {};  // writes allowed for the pending value
+  bool m_changeover = false;        // pending mode is cool <-> heat
+  uint32_t m_sentAt = 0;            // last mode write (changeover: next one a minute later)
   uint16_t m_from[REG_COUNT] = {};  // AC value when the change was asked
   bool m_fromOn[REG_COUNT] = {};    // AC was on then
 

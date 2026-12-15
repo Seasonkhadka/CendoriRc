@@ -168,7 +168,7 @@ void AimClient::setLink(Link l) {
 }
 
 bool AimClient::mayResend(uint8_t r) const {
-  return resent(r) && m_sends[r] < AIM_SENDS &&
+  return resent(r) && m_sends[r] < m_sendsMax[r] &&
          m_state.reg[r] == m_from[r] &&       // else: changed on the AC's own remote
          (m_state.power() || !m_fromOn[r]);  // else: switched off meanwhile
 }
@@ -194,6 +194,7 @@ void AimClient::storeReg(uint8_t r, uint16_t v, uint32_t now) {
   // "apply failed", but the AC got there later (slow unit): it is applied after all
   if ((m_state.failedMask & bit(r)) && v == m_state.want[r]) {
     m_state.failedMask &= ~bit(r);
+    m_state.refusedMask &= ~bit(r);
     m_events |= EV_APPLIED;
   }
 }
@@ -307,6 +308,7 @@ void AimClient::complete(const Request &req, const uint8_t *rx, size_t rxLen, ui
         m_vDue[r] = now + AIM_VERIFY_DELAY_MS;
         m_vTries[r] = 0;
         if (m_sends[r] < 255) m_sends[r]++;
+        if (r == R_MODE) m_sentAt = now;
       }
       return;
     }
@@ -320,7 +322,9 @@ void AimClient::complete(const Request &req, const uint8_t *rx, size_t rxLen, ui
         m_verifyMask &= ~bit(r);
         if (r == R_POWER) m_state.powerSinceMs = now;
         m_events |= EV_APPLIED;
-      } else if (++m_vTries[r] < (mayResend(r) || m_sends[r] > 1 ? AIM_RESEND_TRIES : AIM_VERIFY_TRIES)) {
+      } else if (r == R_MODE && m_changeover ? now - m_sentAt < AIM_CHANGEOVER_GAP_MS - AIM_VERIFY_DELAY_MS / 2
+                                             : ++m_vTries[r] < (mayResend(r) || m_sends[r] > 1 ? AIM_RESEND_TRIES
+                                                                                               : AIM_VERIFY_TRIES)) {
         m_vDue[r] = now + AIM_VERIFY_DELAY_MS;
       } else if (mayResend(r)) {
         m_verifyMask &= ~bit(r);
@@ -331,6 +335,7 @@ void AimClient::complete(const Request &req, const uint8_t *rx, size_t rxLen, ui
         m_state.pendingMask &= ~bit(r);
         m_verifyMask &= ~bit(r);
         m_state.failedMask |= bit(r);
+        if (r == R_MODE && m_changeover) m_state.refusedMask |= bit(r);
         m_events |= EV_APPLY_FAILED;
       }
       return;
@@ -355,6 +360,7 @@ Result AimClient::queueWrite(Reg r, uint16_t value, uint32_t now) {
   const uint32_t b = bit(r);
   if (m_state.unsupportedMask & b) return Result::Unsupported;
   m_state.failedMask &= ~b;
+  m_state.refusedMask &= ~b;
   if (!writeOnly(r)) {
     const uint16_t eff = (m_wDirty & b) ? m_wVal[r] : m_state.shown(r);
     if (value == eff) return Result::Unchanged;
@@ -368,6 +374,14 @@ Result AimClient::queueWrite(Reg r, uint16_t value, uint32_t now) {
     m_sends[r] = 0;
     m_from[r] = m_state.reg[r];
     m_fromOn[r] = m_state.power();
+    m_sendsMax[r] = resent(r) ? AIM_SENDS : 1;
+    if (r == R_MODE) {
+      const uint16_t from = m_state.reg[R_MODE], c = (uint16_t)Mode::Cool, h = (uint16_t)Mode::Heat;
+      m_changeover = (from == c && value == h) || (from == h && value == c);
+      if (m_changeover) m_sendsMax[r] = AIM_CHANGEOVER_SENDS;
+    } else if (r == R_FAN && m_state.mode() == Mode::Heat) {
+      m_sendsMax[r] = 1;  // heating holds the fan: show the AC's fan, no loop
+    }
   }
   m_wDirty |= b;
   m_wVal[r] = value;

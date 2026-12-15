@@ -268,6 +268,9 @@ void render_ac() {
   } else if (!a.controllable()) {
     txt = data ? tr("통신 끊김 · 재연결 대기", "No link · reconnecting") : tr("에어컨 응답 없음", "No reply from the AC");
     col = TEXT_DIM;
+  } else if (a.refusedMask & kAcRegs) {  // cool <-> heat not taken after all retries
+    txt = tr("변경 불가 · 에어컨 값 표시", "Cannot change · AC value shown");
+    col = WARN;
   } else if (a.failedMask & kAcRegs) {
     txt = tr("적용 실패 · 에어컨 값 표시", "Not applied · AC value shown");
     col = WARN;

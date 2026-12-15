@@ -45,6 +45,13 @@
 // sent again every AIM_RESEND_TRIES read-backs (~20 s), AIM_SENDS times in all.
 #define AIM_RESEND_TRIES			10
 #define AIM_SENDS					4		// ~80 s before "apply failed"
+// Cool <-> heat: the outdoor unit may hold the changeover for minutes. The
+// first send plus 3 retries, 1 min apart; 1 min after the last one the AC's
+// value is shown with "변경 불가" (~4 min in all).
+#define AIM_CHANGEOVER_SENDS		4
+#define AIM_CHANGEOVER_GAP_MS		60000
+// Fan while the AC heats: one send, no retries (warm start / defrost holds
+// the fan). Not taken -> the AC's own fan is shown after AIM_VERIFY_TRIES.
 
 // ---- AC values ----
 #define AIM_TEMP_STEP_X10			10		// ⚠ 5 if the AC accepts 0.5 °C
