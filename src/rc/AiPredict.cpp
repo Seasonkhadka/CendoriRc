@@ -54,6 +54,7 @@ struct Slot {				// 1분 전, 2분 전 ... 의 기록
 };
 
 Model s_m;
+Check s_check;				// 이번 분의 검증 (lastCheck)
 Slot s_hist[kHist];			// 원형 버퍼
 int s_head = -1;			// 가장 최근 칸
 Forecast s_fc;
@@ -161,6 +162,12 @@ void verify(const Inputs& in, int64_t nowUs) {
 	for( int i = 0 ; i < S ; i++ ) {
 		if( !old->predicted[i] || !in.has[i] ) continue;
 		const float real = in.v[i];
+		s_check.done = true;
+		s_check.has[i] = true;
+		s_check.shown[i] = old->shown[i];
+		s_check.model[i] = old->pred[i];
+		s_check.naive[i] = old->base[i];
+		s_check.real[i] = real;
 		const float err = real - old->pred[i];
 		const float errNaive = real - old->base[i];
 		const float rel = fabsf(real - old->shown[i]) / fmaxf(fabsf(real), kAccFloor[i]);
@@ -231,6 +238,7 @@ void sample(const Inputs& in) {
 		s_head = -1;
 	}
 
+	s_check = Check();
 	verify(in, nowUs);
 
 	Slot sl;
@@ -272,6 +280,10 @@ void sample(const Inputs& in) {
 
 const Forecast& forecast() {
 	return s_fc;
+}
+
+const Check& lastCheck() {
+	return s_check;
 }
 
 }  // namespace ai_predict

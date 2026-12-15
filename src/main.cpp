@@ -39,6 +39,7 @@
 #include "net/WifiController.h"
 #include "rc/AirIndex.h"
 #include "rc/AiPredict.h"
+#include "rc/AiLog.h"
 #include "port/nvs_util.h"
 #include "rc/AqiTrend.h"
 #include "rc/RcConfig.h"
@@ -387,6 +388,24 @@ static void aiTick() {
   in.hour = in.clock ? sensors::getHour24() : 0;
   in.minute = in.clock ? sensors::getMinute() : 0;
   ai_predict::sample(in);
+  {
+    // prediction log: the forecast made kHorizonMin ago vs now (rc/AiLog)
+    ai_log::Meta m;
+    m.aiMode = aiMode;
+    m.running = in.running;
+    m.fan = in.fan;
+    m.bypass = in.bypass;
+    m.clean = in.clean;
+    m.clock = in.clock;
+    if (m.clock) {
+      m.year = sensors::getYear();
+      m.month = sensors::getMonth();
+      m.day = sensors::getDay();
+      m.hour = in.hour;
+      m.minute = in.minute;
+    }
+    ai_log::append(ai_predict::lastCheck(), m);
+  }
   // AI mode: the forecast decides the mode and fan (rc/AiProtocol, in RcController).
   {
     const ai_predict::Forecast &f = ai_predict::forecast();
@@ -847,6 +866,7 @@ static void appSetup() {
 
   ui_lang::load();
   ai_predict::begin();
+  ai_log::begin();  // prediction vs actual log in flash + "ailog" serial commands
   buildDashboards();
   buildSettings();
   s_dashIndex = homeDashboard();  // 메인 화면

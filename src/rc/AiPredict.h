@@ -43,6 +43,16 @@ struct Forecast {
 	uint32_t trained = 0;			// 학습한 횟수 (전체)
 };
 
+// 이번 분의 검증: kHorizonMin 분 전 예측 ↔ 지금 실제값 (예측 로그 AiLog 용)
+struct Check {
+	bool done = false;				// 이번 sample() 에서 검증함
+	bool has[SENSOR_COUNT] = {};	// 이 센서를 비교함
+	float shown[SENSOR_COUNT] = {};	// 그때 화면에 낸 예측
+	float model[SENSOR_COUNT] = {};	// 그때 모델 예측 (raw)
+	float naive[SENSOR_COUNT] = {};	// 그때 "변화 없음" 예측 (3분 평균)
+	float real[SENSOR_COUNT] = {};	// 지금 실제값
+};
+
 // NVS 에서 학습 결과를 읽는다 (부팅 시 1회).
 void begin();
 
@@ -50,6 +60,9 @@ void begin();
 void sample(const Inputs& in);
 
 const Forecast& forecast();
+
+// 마지막 sample() 의 검증 결과 (done = false: 이번 분은 비교할 예측 없음)
+const Check& lastCheck();
 
 }  // namespace ai_predict
 
