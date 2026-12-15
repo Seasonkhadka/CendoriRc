@@ -331,6 +331,26 @@ static void showAiForecast(bool aiMode) {
   ui_main_screen_v3::set_ai_forecast(aiMode, valid, v, f.accuracyPct, f.ready);
 }
 
+// Top-right status (dashboards A / B / C): the ERV status from uiRefresh. Outside
+// AI mode, when that is the plain "필터 정상", the AI accuracy shows instead once
+// the forecast is ready (the model predicts and learns all the time).
+static const char *s_topStatus = nullptr;
+static bool s_topStatusOk = true;
+static bool s_topStatusPlain = true;  // plain "필터 정상": no error / alarm / link
+
+static void showTopStatus(bool aiMode) {
+  if (!s_topStatus) return;
+  const ai_predict::Forecast &f = ai_predict::forecast();
+  char buf[32];
+  const char *text = s_topStatus;
+  if (!aiMode && s_topStatusPlain && f.ready && f.accuracyPct >= 0) {
+    snprintf(buf, sizeof(buf), tr("AI 정확도 %d%%", "AI accuracy %d%%"), f.accuracyPct);
+    text = buf;
+  }
+  ui_dashboard_chrome::set_filter_status(text, s_topStatusOk);
+  ui_main_screen_v3::set_filter_status(text, s_topStatusOk);
+}
+
 static void aiTick() {
   static uint32_t s_nextMs = 60000;  // first sample 1 min after boot (sensors settled)
   const RcDto rc = RcController::instance().getState();
@@ -338,6 +358,7 @@ static void aiTick() {
   if ((int)aiMode != s_aiShown) {
     s_aiShown = aiMode;
     showAiForecast(aiMode);
+    showTopStatus(aiMode);
   }
   const uint32_t now = millis();
   if ((int32_t)(now - s_nextMs) < 0 || !s_haveCache) return;
@@ -381,6 +402,7 @@ static void aiTick() {
     RcController::instance().setAiForecast(a);
   }
   showAiForecast(aiMode);
+  showTopStatus(aiMode);  // accuracy changes once a minute
 }
 
 // Pushes the RC's own sensor readings into both dashboards (both stay
@@ -568,8 +590,10 @@ static void uiRefresh(const RcDto &rc) {
   else if (rc.bathLink) status = tr("화장실 연동", "Bath link"), statusOk = true;
   else if (rc.hoodLink) status = tr("후드 연동", "Hood link"), statusOk = true;
   else statusOk = true;
-  ui_dashboard_chrome::set_filter_status(status, statusOk);
-  ui_main_screen_v3::set_filter_status(status, statusOk);
+  s_topStatus = status;
+  s_topStatusOk = statusOk;
+  s_topStatusPlain = statusOk && !rc.bathLink && !rc.hoodLink;
+  showTopStatus(rc.uiMode() == RC::UI_AI);
 
   if (rc.rxMask & RC::RX_D5) {
     ui_dashboard_chrome::set_weather(tr("외기", "Outdoor"), (float)rc.outdoorTemp);
