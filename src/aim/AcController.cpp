@@ -32,8 +32,10 @@ RsPcPort s_pc;
 uint32_t nowMs() { return (uint32_t)(esp_timer_get_time() / 1000); }
 
 // Every frame on the bus (AIM_LOG_FRAMES): kind, TX, RX, result.
+// Write frames start with the time in ms (same clock as the other [AIM] lines).
 void logFrame(const char *kind, const uint8_t *tx, size_t txLen, const uint8_t *rx, size_t n, uint8_t tries) {
   if (!AIM_LOG_FRAMES) return;
+  const bool write = !strcmp(kind, "write");
   char a[64], b[64];
   modbus::toHex(tx, txLen, a, sizeof(a));
   modbus::toHex(rx, n, b, sizeof(b));
@@ -44,7 +46,8 @@ void logFrame(const char *kind, const uint8_t *tx, size_t txLen, const uint8_t *
                     : st == modbus::Status::BadCrc    ? "crc"
                     : st == modbus::Status::Exception ? "exception"
                                                       : modbus::statusName(st);
-  printf("[AIM] %-6s TX %s | RX %s | %s", kind, a, n ? b : "-", res);
+  if (write) printf("[AIM] %lu ms write  TX %s | RX %s | %s", (unsigned long)nowMs(), a, n ? b : "-", res);
+  else printf("[AIM] %-6s TX %s | RX %s | %s", kind, a, n ? b : "-", res);
   if (st == modbus::Status::Exception) printf(" %02X", exc);
   if (tries) printf(" (try %u/%d)", tries + 1, AIM_TRIES);
   printf("\n");
@@ -148,7 +151,7 @@ Stats AcController::stats() {
 // ---- Control ----
 
 Result AcController::logResult(const char *what, int value, Result r) {
-  printf("[AIM] %s %d -> %s\n", what, value, resultName(r));
+  printf("[AIM] %lu ms %s %d -> %s\n", (unsigned long)nowMs(), what, value, resultName(r));
   return r;
 }
 
@@ -332,6 +335,8 @@ void AcController::taskLoop() {
 
     lock();
     m_cli.complete(req, rx, n, nowMs());
+    if (AIM_LOG_FRAMES && req.kind == Request::Write && m_cli.sendsMax(req.index) > 1)
+      printf("[AIM]   reg %u send %u/%u\n", req.index, m_cli.sends(req.index), m_cli.sendsMax(req.index));
     ev = m_cli.takeEvents();
     m_uiEvents |= ev;
     if (ev) s = m_cli.state();
@@ -361,8 +366,13 @@ void AcController::handleEvents(uint32_t ev, const AcState &s) {
            s.power() ? "ON" : "OFF", modeName(s.mode()), s.setX10() / 10, s.setX10() % 10, s.roomX10() / 10,
            (s.roomX10() < 0 ? -s.roomX10() : s.roomX10()) % 10, s.fan(), s.remoteAllowed(), s.filterAlarm(),
            s.errorCode(), s.unitType());
-  if (ev & EV_APPLIED) printf("[AIM] applied (still pending 0x%05lX)\n", (unsigned long)s.pendingMask);
-  if (ev & EV_APPLY_FAILED) printf("[AIM] apply FAILED, regs 0x%05lX\n", (unsigned long)s.failedMask);
+  if (ev & EV_APPLIED)
+    printf("[AIM] %lu ms applied: AC %s fan %u (still pending 0x%05lX)\n", (unsigned long)nowMs(), modeName(s.mode()),
+           s.fan(), (unsigned long)s.pendingMask);
+  if (ev & EV_APPLY_FAILED)
+    printf("[AIM] %lu ms apply FAILED, regs 0x%05lX%s: AC %s fan %u\n", (unsigned long)nowMs(),
+           (unsigned long)s.failedMask, s.refusedMask ? " (cool<->heat refused, \"변경 불가\")" : "",
+           modeName((Mode)(s.reg[R_MODE] <= 4 ? s.reg[R_MODE] : 0)), (unsigned)s.reg[R_FAN]);
   if ((ev & EV_ERROR) && s.everValid && s.errorCode() != m_lastError) {
     m_lastError = s.errorCode();
     printf("[AIM] AC error %s%u\n", m_lastError ? "E" : "cleared ", m_lastError);
