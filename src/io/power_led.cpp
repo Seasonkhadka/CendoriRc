@@ -67,14 +67,16 @@ bool wr(uint8_t reg, uint8_t val) {
 uint8_t level(Col c) {
   const bool ai = s_want == 2;
   const uint32_t rgb = ai ? PWR_LED_RGB_AI : PWR_LED_RGB;
-  const uint32_t comp = c == R ? (rgb >> 16) & 0xFF : c == G ? (rgb >> 8) & 0xFF : c == B ? rgb & 0xFF : ai ? 0 : 0xFF;
+  //const uint32_t comp = c == R ? (rgb >> 16) & 0xFF : c == G ? (rgb >> 8) & 0xFF : c == B ? rgb & 0xFF : ai ? 0 : 0xFF;
+  const uint32_t comp = c == R ? (rgb >> 16) & 0xFF : c == G ? (rgb >> 8) & 0xFF : c == B ? rgb & 0xFF : 0;
   return (uint8_t)((uint32_t)PWR_LED_LEVEL * comp / 255);
 }
 
 // Channel enables + currents + full PWM; the chip stays off (EN = 0).
 bool setup() {
-  uint16_t mask = 0;
-  for (const Chan &c : kChans) mask |= (uint16_t)(1u << (c.ch - 1));
+  uint16_t mask = 0;  // off: every channel disabled too (not only EN = 0)
+  if (s_want)
+    for (const Chan &c : kChans) mask |= (uint16_t)(1u << (c.ch - 1));
   bool ok = wr(kDevCon, kDevConOff) && wr(kChnEn1, (uint8_t)(mask >> 8)) && wr(kChnEn2, (uint8_t)mask);
   for (const Chan &c : kChans) {
     const uint8_t base = (uint8_t)(kIledCh1 + 3 * (c.ch - 1));

@@ -511,7 +511,7 @@ static void uiRefresh(const RcDto &rc) {
   ui_main_screen_v3::set_lock(rc.ahuLock);
   ui_main_screen_v3::set_heater(rc.heater, rc.heaterRunning);
  
-  power_led::setOn(rc.isRunning(), rc.uiMode() == RC::UI_AI);
+//  power_led::setOn(rc.isRunning(), rc.uiMode() == RC::UI_AI);  // 전원 키 LED 사용 안 함: 항상 꺼짐
 
   // Fire alarm (E5 function bit): alarm popup over the current screen, screen woken up.
   {
