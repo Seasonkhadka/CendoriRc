@@ -20,7 +20,7 @@ UI guide – screens, keys and messages of the room controller
 3. 버튼 동작
 4. 설정 화면
    - 4.1 공통 구성
-   - 4.2 풍량 설정 (양압 / 음압 설정 마법사)
+   - 4.2 환기 설정  (양압 / 음압 설정 마법사)
    - 4.3 예약 설정
    - 4.4 네트워크 설정
    - 4.5 기기 설정 (ID 설정, VSP 설정)
@@ -224,7 +224,7 @@ and teal text. The filter ring uses the 대시보드 C fan-bar blue.
 
 | 메뉴 | 내용 |
 |---|---|
-| 풍량 설정 (Airflow) | Mode and fan level |
+| 환기 설정  (Airflow) | Mode and fan level |
 | 예약 설정 (Schedule) | Reservation and sleep |
 | 네트워크 설정 (Wi-Fi) | Wi-Fi |
 | 기기 설정 (Engineer Mode) | ID and VSP (lock icon) |
@@ -239,7 +239,7 @@ and teal text. The filter ring uses the 대시보드 C fan-bar blue.
 4. OK sends or saves. Back leaves the panel without saving.
 5. Back on the menu list closes the settings screen.
 
-### 4.2 풍량 설정
+### 4.2 환기 설정 
 
 | 행 | 내용 |
 |---|---|

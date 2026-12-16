@@ -85,7 +85,7 @@ The two dashboards (A / B) are switched with ◀ / ▶.
 
 | 메뉴 | 내용 |
 |---|---|
-| 풍량 설정 (Airflow) | Mode and fan level |
+| 환기 설정  (Airflow) | Mode and fan level |
 | 예약 설정 (Schedule) | 가동예약 / 정지예약 / 취침 / 취소 |
 | 네트워크 설정 (Wi-Fi) | Wi-Fi connection |
 | 기기 설정 (Engineer Mode) | ID 설정, VSP 설정 |
@@ -101,7 +101,7 @@ The two dashboards (A / B) are switched with ◀ / ▶.
 starts the sensors and shows the dashboard.
 
 2.1.2 It then waits for MAIN. If no frame is received for 5 seconds,
-"통신 끊김" is shown on the status line of 풍량 설정 and 예약 설정. Keys
+"통신 끊김" is shown on the status line of 환기 설정  and 예약 설정. Keys
 still work, and the settings are sent once the link returns.
 
 ### 2.2 전원버튼
@@ -125,7 +125,7 @@ during sleep mode.
 
 ### 2.4 모드 설정
 
-2.4.1 Open 설정 → 풍량 설정. In the mode row, ◀ / ▶ select
+2.4.1 Open 설정 → 환기 설정 . In the mode row, ◀ / ▶ select
 [전열 → 바이패스 → 청정 → 자동 → AI], and OK applies it. When 전열 or 바이패스 is
 picked, a second row "전열 방식" / "바이패스 방식" chooses [일반 → 양압 → 음압]:
 일반 is the normal balanced mode, 양압 / 음압 are the pressure modes (2.4.8) on
@@ -227,7 +227,7 @@ Nothing changes on the unit until 적용 (Apply) is pressed.
 3. 결과 (Result), e.g. "급기 320 m³/h · 배기 295 m³/h · 양압 모드 +8%" → [적용]
 
 Apply saves the setpoints and starts the mode. Later selections start the
-mode directly with the saved setpoints. 풍량 설정 → 전열 or 바이패스 → "양압/음압
+mode directly with the saved setpoints. 환기 설정  → 전열 or 바이패스 → "양압/음압
 다시 설정 (Re-run pressure setup)" opens the wizard again.
 
 Table 5) 공간 종류 (RcConfig.h `RC_PRESS_*`, values to confirm)
@@ -297,7 +297,7 @@ time and the remaining time.
 
 ### 2.6 Up / Down 버튼
 
-2.6.1 In 설정 → 풍량 설정, the fan row sets the fan level with ◀ / ▶ and OK.
+2.6.1 In 설정 → 환기 설정 , the fan row sets the fan level with ◀ / ▶ and OK.
 The fan level can be set only in manual mode (not in 자동모드 or 취침모드).
 
 | 약풍 | 중풍 | 강풍 |

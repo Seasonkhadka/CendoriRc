@@ -353,7 +353,7 @@ units (the PLC value itself). NVS blob version 3.
 
 | Page | Behaviour |
 |---|---|
-| 풍량 설정 (Airflow) | Row 0: mode – 전열 / 바이패스 / 청정 / 자동 / AI → `setModeState()`. Row 1: fan 약/중/강 → `setVolumeState()`. Left/Right edits, OK sends. Shows the current state (power, mode, fan, LOCK) and the result ("적용됨 – 다음 응답에 전송" or "LOCK – 무시됨"). |
+| 환기 설정  (Airflow) | Row 0: mode – 전열 / 바이패스 / 청정 / 자동 / AI → `setModeState()`. Row 1: fan 약/중/강 → `setVolumeState()`. Left/Right edits, OK sends. Shows the current state (power, mode, fan, LOCK) and the result ("적용됨 – 다음 응답에 전송" or "LOCK – 무시됨"). |
 | 예약 설정 (Schedule) | Start / stop in 1–24 hours → `setReservationState()`. |
 | 기기 설정 → ID 설정 | Device ID 1–99 (decimal), OK saves → `setDeviceId()`. Shows the current ID and its hex byte. |
 | 기기 설정 → VSP 설정 | Shows stored VSP voltages (no voltage editor yet). |
