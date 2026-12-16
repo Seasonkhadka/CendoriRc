@@ -335,8 +335,10 @@ void AcController::taskLoop() {
 
     lock();
     m_cli.complete(req, rx, n, nowMs());
-    if (AIM_LOG_FRAMES && req.kind == Request::Write && m_cli.sendsMax(req.index) > 1)
-      printf("[AIM]   reg %u send %u/%u\n", req.index, m_cli.sends(req.index), m_cli.sendsMax(req.index));
+    if (AIM_LOG_FRAMES && req.kind == Request::Write && m_cli.sendsMax(req.index) != 1) {
+      if (m_cli.sendsMax(req.index)) printf("[AIM]   reg %u send %u/%u\n", req.index, m_cli.sends(req.index), m_cli.sendsMax(req.index));
+      else printf("[AIM]   reg %u send %u (no limit)\n", req.index, m_cli.sends(req.index));
+    }
     ev = m_cli.takeEvents();
     m_uiEvents |= ev;
     if (ev) s = m_cli.state();

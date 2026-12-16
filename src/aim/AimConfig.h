@@ -42,14 +42,17 @@
 #define AIM_VERIFY_TRIES			5		// read-backs before "apply failed" (~10 s)
 // Mode / fan: the AC echoes the write but may ignore it (bench 2026-12-11:
 // 6 of 8 changes to or from heat, the same write was taken later). So it is
-// sent again every AIM_RESEND_TRIES read-backs (~20 s), AIM_SENDS times in all.
+// sent again every AIM_RESEND_TRIES read-backs (~20 s).
 #define AIM_RESEND_TRIES			10
-#define AIM_SENDS					4		// ~80 s before "apply failed"
-// Cool <-> heat: the outdoor unit may hold the changeover for minutes. The
-// first send plus 3 retries, 1 min apart; 1 min after the last one the AC's
-// value is shown with "변경 불가" (~4 min in all).
+#define AIM_SENDS					4		// fan (not heating): ~80 s before "apply failed"
+// Mode, except cool <-> heat: sent every ~20 s with no limit until the AC
+// takes it (stops on a new choice, AC off, handheld change, link lost). 0 = no limit.
+#define AIM_MODE_SENDS				0
+// Cool <-> heat: the outdoor unit may hold the changeover. The first send
+// plus 3 retries, 20 s apart; 20 s after the last one the AC's value is
+// shown with "변경 불가" (~80 s in all).
 #define AIM_CHANGEOVER_SENDS		4
-#define AIM_CHANGEOVER_GAP_MS		20000 
+#define AIM_CHANGEOVER_GAP_MS		20000
 // Fan while the AC heats: one send, no retries (warm start / defrost holds
 // the fan). Not taken -> the AC's own fan is shown after AIM_VERIFY_TRIES.
 

@@ -168,7 +168,7 @@ void AimClient::setLink(Link l) {
 }
 
 bool AimClient::mayResend(uint8_t r) const {
-  return resent(r) && m_sends[r] < m_sendsMax[r] &&
+  return resent(r) && (m_sendsMax[r] == 0 || m_sends[r] < m_sendsMax[r]) &&  // 0 = no limit
          m_state.reg[r] == m_from[r] &&       // else: changed on the AC's own remote
          (m_state.power() || !m_fromOn[r]);  // else: switched off meanwhile
 }
@@ -307,7 +307,7 @@ void AimClient::complete(const Request &req, const uint8_t *rx, size_t rxLen, ui
         m_verifyMask |= bit(r);
         m_vDue[r] = now + AIM_VERIFY_DELAY_MS;
         m_vTries[r] = 0;
-        if (m_sends[r] < 255) m_sends[r]++;
+        if (m_sends[r] < 255) m_sends[r]++;  // stays 255 after that (log only)
         if (r == R_MODE) m_sentAt = now;
       }
       return;
@@ -378,7 +378,7 @@ Result AimClient::queueWrite(Reg r, uint16_t value, uint32_t now) {
     if (r == R_MODE) {
       const uint16_t from = m_state.reg[R_MODE], c = (uint16_t)Mode::Cool, h = (uint16_t)Mode::Heat;
       m_changeover = (from == c && value == h) || (from == h && value == c);
-      if (m_changeover) m_sendsMax[r] = AIM_CHANGEOVER_SENDS;
+      m_sendsMax[r] = m_changeover ? AIM_CHANGEOVER_SENDS : AIM_MODE_SENDS;
     } else if (r == R_FAN && m_state.mode() == Mode::Heat) {
       m_sendsMax[r] = 1;  // heating holds the fan: show the AC's fan, no loop
     }
