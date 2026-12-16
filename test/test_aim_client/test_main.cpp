@@ -249,9 +249,9 @@ void test_fan_still_gives_up() {
   TEST_ASSERT_FALSE(st().refusedMask & bit(R_FAN));  // "적용 실패", not "변경 불가"
 }
 
-// ---- Cool <-> heat: retries a minute apart, then "변경 불가" ----
+// ---- Cool <-> heat: sent every AIM_CHANGEOVER_GAP_MS with no limit ----
 
-void test_cool_heat_retried_then_refused() {
+void test_cool_heat_resent_without_limit() {
   const uint32_t gap = AIM_CHANGEOVER_GAP_MS;
   startAndSettle();  // cool
   g_sim->ignoreWrite[R_MODE] = true;
@@ -261,17 +261,19 @@ void test_cool_heat_retried_then_refused() {
   TEST_ASSERT_TRUE(st().applying(R_MODE));
   runFor(10000);
   TEST_ASSERT_EQUAL(2, modeWrites());
-  runFor(gap - 10000 + (AIM_CHANGEOVER_SENDS - 2) * gap);
-  TEST_ASSERT_EQUAL(AIM_CHANGEOVER_SENDS, modeWrites());
-  TEST_ASSERT_TRUE(st().applying(R_MODE));  // waits one gap after the last one
-  runFor(gap + 10000);
-  TEST_ASSERT_EQUAL(AIM_CHANGEOVER_SENDS, modeWrites());
+  runFor(600000);  // 10 min ignored: still sent, never "변경 불가"
+  TEST_ASSERT_TRUE(modeWrites() >= (int)(600000 / gap));
+  TEST_ASSERT_TRUE(st().applying(R_MODE));
+  TEST_ASSERT_FALSE(st().failedMask & bit(R_MODE));
+  TEST_ASSERT_FALSE(st().refusedMask & bit(R_MODE));
+  TEST_ASSERT_EQUAL((int)Mode::Heat, (int)st().mode());  // the choice is shown meanwhile
+  const int n = modeWrites();
+  g_sim->ignoreWrite[R_MODE] = false;
+  runFor(gap + 5000);
+  TEST_ASSERT_EQUAL((int)Mode::Heat, g_sim->reg[R_MODE]);
   TEST_ASSERT_FALSE(st().applying(R_MODE));
-  TEST_ASSERT_TRUE(st().failedMask & bit(R_MODE));
-  TEST_ASSERT_TRUE(st().refusedMask & bit(R_MODE));
-  TEST_ASSERT_EQUAL((int)Mode::Cool, (int)st().mode());  // the AC's value
   runFor(120000);
-  TEST_ASSERT_EQUAL(AIM_CHANGEOVER_SENDS, modeWrites());  // no loop
+  TEST_ASSERT_EQUAL(n + 1, modeWrites());  // stops once taken
 }
 
 void test_heat_cool_taken_on_a_retry() {
@@ -291,11 +293,16 @@ void test_heat_cool_taken_on_a_retry() {
 }
 
 void test_refused_cleared_by_next_change() {
-  startAndSettle();
+  startAndSettle();  // cool
   g_sim->ignoreWrite[R_MODE] = true;
   g_cli->setMode(Mode::Heat, Source::User, g_clock);
-  runFor(300000);
+  runFor(5000);
+  g_sim->reg[R_MODE] = (uint16_t)Mode::Fan;  // the AC takes another mode by itself
+  runFor(AIM_CHANGEOVER_GAP_MS + 10000);
+  TEST_ASSERT_EQUAL(1, modeWrites());  // the AC is not overruled
+  TEST_ASSERT_FALSE(st().applying(R_MODE));
   TEST_ASSERT_TRUE(st().refusedMask & bit(R_MODE));
+  TEST_ASSERT_EQUAL((int)Mode::Fan, (int)st().mode());
   g_sim->ignoreWrite[R_MODE] = false;
   g_cli->setMode(Mode::Dry, Source::User, g_clock);
   TEST_ASSERT_FALSE(st().refusedMask & bit(R_MODE));
@@ -797,7 +804,7 @@ int main(int, char **) {
   RUN_TEST(test_ignored_mode_is_sent_again);
   RUN_TEST(test_mode_resent_without_limit);
   RUN_TEST(test_fan_still_gives_up);
-  RUN_TEST(test_cool_heat_retried_then_refused);
+  RUN_TEST(test_cool_heat_resent_without_limit);
   RUN_TEST(test_heat_cool_taken_on_a_retry);
   RUN_TEST(test_refused_cleared_by_next_change);
   RUN_TEST(test_fan_in_heat_sent_once_then_ac_value);

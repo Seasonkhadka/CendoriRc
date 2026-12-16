@@ -15,8 +15,9 @@
  *   - Read-back AIM_VERIFY_DELAY_MS after the echo, up to AIM_VERIFY_TRIES.
  *   - Mode / fan only: an ignored write is sent again, but not after the AC
  *     was switched off or took another value by itself. Mode: every ~20 s
- *     with no limit (AIM_MODE_SENDS 0); cool <-> heat: AIM_CHANGEOVER_SENDS,
- *     AIM_CHANGEOVER_GAP_MS apart, then refusedMask ("변경 불가"). Fan:
+ *     with no limit (AIM_MODE_SENDS 0); cool <-> heat: every
+ *     AIM_CHANGEOVER_GAP_MS, also with no limit (AIM_CHANGEOVER_SENDS 0);
+ *     refusedMask ("변경 불가") only when its retries stop unapplied. Fan:
  *     AIM_SENDS in all; while heating sent once, no retries.
  *   - Poll cycle every AIM_POLL_MS: 04 0-1 | 03 2-6 | 04 7 | 03 8 | 04 9 |
  *     04 11 | 03 16 (purify only). The cycle stops after the first job
@@ -146,7 +147,7 @@ private:
   uint8_t m_sends[REG_COUNT] = {};  // writes of the pending value so far
   uint8_t m_sendsMax[REG_COUNT] = {};  // writes allowed for the pending value, 0 = no limit
   bool m_changeover = false;        // pending mode is cool <-> heat
-  uint32_t m_sentAt = 0;            // last mode write (changeover: next one a minute later)
+  uint32_t m_sentAt = 0;            // last mode write (changeover: next one AIM_CHANGEOVER_GAP_MS later)
   uint16_t m_from[REG_COUNT] = {};  // AC value when the change was asked
   bool m_fromOn[REG_COUNT] = {};    // AC was on then
 
