@@ -299,5 +299,218 @@ starts from defaults.
 * `plc_protocol`'s old `request*()` / `desired()` API is unused but still present.
 * The 140 ms blocking reply delay in `plc_protocol` slows UI refresh.
 * All work is uncommitted on `espidf-migration`.
-#   C e n d o r i R c  
- 
+
+---
+
+## 6. Positive / negative pressure mode (양압 / 음압)
+
+Code: `src/rc/RcPressure.{h,cpp}` (calculation), `RcController::applyPressureSetup`
+/ `syncPressureVsp` / `evaluatePressureBoost`, values in `src/rc/RcConfig.h` (`RC_PRESS_*`,
+`RC_FAN_*`). This mode is RC-only: MAIN's protocol has no pressure mode.
+
+### 6.1 The idea
+
+The ERV has two fans:
+
+* **Supply fan** – blows fresh air **into** the room.
+* **Exhaust fan** – sucks air **out** of the room.
+
+Normally both run at the same speed, so the room is balanced.
+
+* **양압 (positive)** – supply runs a little **faster** than exhaust. More air goes in
+  than out, so the extra air escapes through door gaps and outside dirt / smells
+  cannot get in. Used for offices.
+* **음압 (negative)** – exhaust runs a little **faster** than supply. More air goes out
+  than in, so air is pulled in through door gaps and the room's smell cannot get
+  out. Used for restrooms.
+
+Pressure mode = run one fan a little faster than the other. MAIN only receives a
+normal mode (전열, or 바이패스 for the bypass variant), a fan speed, and a VSP
+(fan voltage) table in which supply and exhaust differ.
+
+### 6.2 What the user sets
+
+Room **size is not used**. The user picks only:
+
+1. 양압 or 음압 (and the path: 전열 or 바이패스),
+2. the room type – the list depends on step 1,
+3. the number of people (or toilets for a restroom).
+
+| Pressure | Room type | Airflow per unit | Margin | Count |
+|---|---|---|---|---|
+| 양압 | Open office (개방형 사무실) | 32 m³/h per person | 8 % | 1–99 people |
+| 양압 | Meeting room (회의실) | 32 m³/h per person | 5 % | 1–99 people |
+| 양압 | Private office (개인 사무실) | 32 m³/h per person | 5 % | 1–99 people |
+| 음압 | Restroom (화장실) | 90 m³/h per toilet | 10 % | 1–20 toilets |
+| 음압 | Other room (기타 공간) | 32 m³/h per person | 10 % | 1–99 people |
+
+The margin is fixed by the room type; the count does not change it.
+
+A restroom cannot be set to 양압 – after choosing 양압 the wizard only lists the
+office rooms (`RC::pressureRooms(kind)`). Positive pressure in a restroom would
+push the smell out of the door into the corridor. To allow other combinations,
+add rows to `kPositiveRooms` / `kNegativeRooms` in `RcPressure.cpp`.
+
+### 6.3 Algorithm
+
+**Step 1 – faster fan airflow**
+
+```
+strong = count × per_unit
+if strong < 50  → strong = 50          (RC_PRESS_MIN_M3H)
+round strong UP to a multiple of 5     (RC_PRESS_ROUND_M3H)
+if strong > 500 → strong = 500, show "장치 용량 부족" (unit too small)  (RC_FAN_RATED_M3H)
+```
+
+| Room type | Count | Faster fan |
+|---|---|---|
+| Offices / other room | 1 person | 50 m³/h (minimum) |
+| | 2–15 people | 32 × people, rounded up to 5 |
+| | 16 or more | 500 m³/h (unit full) |
+| Restroom | 1–5 toilets | 90 × toilets |
+| | 6 or more | 500 m³/h (unit full) |
+
+**Step 2 – slower fan airflow**
+
+```
+weak = strong ÷ (1 + margin %)
+round weak DOWN to a multiple of 5
+if weak > strong − 5 → weak = strong − 5   (always at least 5 m³/h difference)
+```
+
+Because of the rounding, small rooms get a larger real margin than the table
+(1 person: 50 / 45 = 11 % instead of 8 %). From about 5 people the real margin is
+close to the set %.
+
+**Step 3 – which fan is faster**
+
+* 양압: supply = strong, exhaust = weak.
+* 음압: exhaust = strong, supply = weak.
+
+**Step 4 – fan speed (chosen by the RC, speed keys are locked)**
+
+| Condition | Speed sent to MAIN | Airflow |
+|---|---|---|
+| Normal | 약 | supply / exhaust from steps 1–3 |
+| CO₂ > 1000 ppm for 5 min | 중 | both × 1.2; if the faster one passes 500, both are scaled down to keep the ratio |
+| CO₂ < 800 ppm for 10 min | back to 약 | normal |
+| Sleep mode | 약 | normal, no boost |
+
+강 holds the same values as 중. The boost needs the RC's CO₂ sensor.
+
+**Step 5 – airflow → fan voltage (VSP)**
+
+```
+volts = 0.5 V + airflow × (4.9 V ÷ 500)    rounded to 0.05 V, limited to 0.55 … 5.45 V
+if both fans end up at the same voltage → faster fan +0.05 V
+```
+
+The RC sends these as the 약 (normal) and 중 / 강 (boost) values of MAIN's VSP table
+(C5 frames) for the chosen path. When the user leaves pressure mode the original
+VSP table is sent back.
+
+### 6.4 Examples
+
+**Open office, 10 people, 양압**
+
+1. strong = 10 × 32 = 320 m³/h → supply
+2. weak = 320 ÷ 1.08 = 296.3 → 295 m³/h → exhaust
+3. Normal (약): 320 in / 295 out → 3.65 V / 3.40 V
+4. CO₂ boost (중): 384 in / 354 out → 4.25 V / 3.95 V
+5. 25 m³/h more air goes in than out → it leaks out of the door → positive pressure.
+
+**Restroom, 2 toilets, 음압**
+
+1. strong = 2 × 90 = 180 m³/h → exhaust
+2. weak = 180 ÷ 1.10 = 163.6 → 160 m³/h → supply
+3. 20 m³/h more air goes out than in → air is pulled in at the door → the smell
+   stays inside and leaves through the exhaust.
+
+### 6.5 Full tables (current values)
+
+Volts are supply / exhaust.
+
+**양압 – Open office (+8 %)**
+
+| People | 약 supply / exhaust m³/h | Volts | 중 (boost) supply / exhaust | Volts |
+|---|---|---|---|---|
+| 1 | 50 / 45 | 1.00 / 0.95 | 60 / 54 | 1.10 / 1.05 |
+| 2 | 65 / 60 | 1.15 / 1.10 | 78 / 72 | 1.25 / 1.20 |
+| 3 | 100 / 90 | 1.50 / 1.40 | 120 / 108 | 1.70 / 1.55 |
+| 4 | 130 / 120 | 1.75 / 1.70 | 156 / 144 | 2.05 / 1.90 |
+| 5 | 160 / 145 | 2.05 / 1.90 | 192 / 174 | 2.40 / 2.20 |
+| 6 | 195 / 180 | 2.40 / 2.25 | 234 / 216 | 2.80 / 2.60 |
+| 7 | 225 / 205 | 2.70 / 2.50 | 270 / 246 | 3.15 / 2.90 |
+| 8 | 260 / 240 | 3.05 / 2.85 | 312 / 288 | 3.55 / 3.30 |
+| 9 | 290 / 265 | 3.35 / 3.10 | 348 / 318 | 3.90 / 3.60 |
+| 10 | 320 / 295 | 3.65 / 3.40 | 384 / 354 | 4.25 / 3.95 |
+| 11 | 355 / 325 | 4.00 / 3.70 | 426 / 390 | 4.65 / 4.30 |
+| 12 | 385 / 355 | 4.25 / 4.00 | 462 / 426 | 5.05 / 4.65 |
+| 13 | 420 / 385 | 4.60 / 4.25 | 500 / 458 | 5.40 / 5.00 |
+| 14 | 450 / 415 | 4.90 / 4.55 | 500 / 461 | 5.40 / 5.00 |
+| 15 | 480 / 440 | 5.20 / 4.80 | 500 / 458 | 5.40 / 5.00 |
+| 16+ | 500 / 460 (unit too small) | 5.40 / 5.00 | same | 5.40 / 5.00 |
+
+**양압 – Meeting room / Private office (+5 %, identical)**
+
+| People | 약 supply / exhaust m³/h | Volts | 중 (boost) supply / exhaust | Volts |
+|---|---|---|---|---|
+| 1 | 50 / 45 | 1.00 / 0.95 | 60 / 54 | 1.10 / 1.05 |
+| 2 | 65 / 60 | 1.15 / 1.10 | 78 / 72 | 1.25 / 1.20 |
+| 3 | 100 / 95 | 1.50 / 1.45 | 120 / 114 | 1.70 / 1.60 |
+| 4 | 130 / 120 | 1.75 / 1.70 | 156 / 144 | 2.05 / 1.90 |
+| 5 | 160 / 150 | 2.05 / 1.95 | 192 / 180 | 2.40 / 2.25 |
+| 6 | 195 / 185 | 2.40 / 2.30 | 234 / 222 | 2.80 / 2.70 |
+| 7 | 225 / 210 | 2.70 / 2.55 | 270 / 252 | 3.15 / 2.95 |
+| 8 | 260 / 245 | 3.05 / 2.90 | 312 / 294 | 3.55 / 3.40 |
+| 9 | 290 / 275 | 3.35 / 3.20 | 348 / 330 | 3.90 / 3.75 |
+| 10 | 320 / 300 | 3.65 / 3.45 | 384 / 360 | 4.25 / 4.05 |
+| 11 | 355 / 335 | 4.00 / 3.80 | 426 / 402 | 4.65 / 4.45 |
+| 12 | 385 / 365 | 4.25 / 4.10 | 462 / 438 | 5.05 / 4.80 |
+| 13 | 420 / 400 | 4.60 / 4.40 | 500 / 476 | 5.40 / 5.15 |
+| 14 | 450 / 425 | 4.90 / 4.65 | 500 / 472 | 5.40 / 5.15 |
+| 15 | 480 / 455 | 5.20 / 4.95 | 500 / 473 | 5.40 / 5.15 |
+| 16+ | 500 / 475 (unit too small) | 5.40 / 5.15 | same | 5.40 / 5.15 |
+
+**음압 – Restroom (−10 %, count = toilets)**
+
+| Toilets | 약 supply / exhaust m³/h | Volts | 중 (boost) supply / exhaust | Volts |
+|---|---|---|---|---|
+| 1 | 80 / 90 | 1.30 / 1.40 | 96 / 108 | 1.45 / 1.55 |
+| 2 | 160 / 180 | 2.05 / 2.25 | 192 / 216 | 2.40 / 2.60 |
+| 3 | 245 / 270 | 2.90 / 3.15 | 294 / 324 | 3.40 / 3.70 |
+| 4 | 325 / 360 | 3.70 / 4.05 | 390 / 432 | 4.30 / 4.75 |
+| 5 | 405 / 450 | 4.45 / 4.90 | 450 / 500 | 4.90 / 5.40 |
+| 6+ | 450 / 500 (unit too small) | 4.90 / 5.40 | same | 4.90 / 5.40 |
+
+**음압 – Other room (−10 %)**
+
+| People | 약 supply / exhaust m³/h | Volts | 중 (boost) supply / exhaust | Volts |
+|---|---|---|---|---|
+| 1 | 45 / 50 | 0.95 / 1.00 | 54 / 60 | 1.05 / 1.10 |
+| 2 | 55 / 65 | 1.05 / 1.15 | 66 / 78 | 1.15 / 1.25 |
+| 3 | 90 / 100 | 1.40 / 1.50 | 108 / 120 | 1.55 / 1.70 |
+| 4 | 115 / 130 | 1.65 / 1.75 | 138 / 156 | 1.85 / 2.05 |
+| 5 | 145 / 160 | 1.90 / 2.05 | 174 / 192 | 2.20 / 2.40 |
+| 6 | 175 / 195 | 2.20 / 2.40 | 210 / 234 | 2.55 / 2.80 |
+| 7 | 200 / 225 | 2.45 / 2.70 | 240 / 270 | 2.85 / 3.15 |
+| 8 | 235 / 260 | 2.80 / 3.05 | 282 / 312 | 3.25 / 3.55 |
+| 9 | 260 / 290 | 3.05 / 3.35 | 312 / 348 | 3.55 / 3.90 |
+| 10 | 290 / 320 | 3.35 / 3.65 | 348 / 384 | 3.90 / 4.25 |
+| 11 | 320 / 355 | 3.65 / 4.00 | 384 / 426 | 4.25 / 4.65 |
+| 12 | 350 / 385 | 3.95 / 4.25 | 420 / 462 | 4.60 / 5.05 |
+| 13 | 380 / 420 | 4.20 / 4.60 | 452 / 500 | 4.95 / 5.40 |
+| 14 | 405 / 450 | 4.45 / 4.90 | 450 / 500 | 4.90 / 5.40 |
+| 15 | 435 / 480 | 4.75 / 5.20 | 453 / 500 | 4.95 / 5.40 |
+| 16+ | 450 / 500 (unit too small) | 4.90 / 5.40 | same | 4.90 / 5.40 |
+
+### 6.6 Known limits / to confirm on site
+
+* ⚠ **Unconfirmed values** in `RcConfig.h`: 32 / 90 m³/h per unit, the margins,
+  500 m³/h rated airflow, and the straight 0.5 V → 5.4 V airflow-to-voltage line.
+  With the real fan curve of the ERV model every number above changes.
+* Small rooms (1–2 people) differ by only 5 m³/h (≈ 0.05 V) – the fans may not
+  produce a real pressure difference.
+* From about 13 people (or 5 toilets) the faster fan is already near 500 m³/h, so
+  the CO₂ boost adds little or nothing.
+* Meeting room and private office give identical results.
