@@ -1,0 +1,34 @@
+{
+  "_설명": "2026-12-15~17 ailog 2000분 스윕 결과. 5/10분 기울기·시각 특징만 끔. 나머지 펌웨어 기본. 보드에는 아직 안 넣음.",
+  "lambda": 0.9995,
+  "p0": 100.0,
+  "warmup": 60,
+  "train_err": {
+    "co2": 2.0,
+    "pm25": 0.5,
+    "pm10": 1.0,
+    "tvoc": 5.0,
+    "temp": 0.05,
+    "rh": 0.3
+  },
+  "scale": {
+    "co2": 1000.0,
+    "pm25": 100.0,
+    "pm10": 100.0,
+    "tvoc": 1000.0,
+    "temp": 30.0,
+    "rh": 100.0
+  },
+  "use_clock": false,
+  "use_fan": true,
+  "use_bypass": true,
+  "use_clean": true,
+  "use_slope5": false,
+  "use_slope10": false,
+  "use_fan_x_level": true,
+  "model_gate": true,
+  "always": "auto",
+  "freeze_at": null,
+  "hour_delta": false,
+  "err_ema": 0.98
+}

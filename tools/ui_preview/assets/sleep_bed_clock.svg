@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 1000" width="1024" height="1024">
+  <g fill="#000" fill-rule="evenodd">
+    <path d="M500 110a88 88 0 1 1 0 176 88 88 0 0 1 0-176zm0 26a62 62 0 1 0 0 124 62 62 0 0 0 0-124z"/>
+  </g>
+  <g stroke="#000" stroke-width="16" stroke-linecap="round">
+    <line x1="500" y1="198" x2="500" y2="154"/>
+    <line x1="500" y1="198" x2="529.44" y2="215.00"/>
+  </g>
+  <g fill="#000">
+    <rect x="132" y="338" width="66" height="500"/>
+    <rect x="812" y="448" width="64" height="390"/>
+    <rect x="132" y="538" width="744" height="90"/>
+    <rect x="214" y="512" width="178" height="62" rx="16"/>
+    <circle cx="308" cy="458" r="54"/>
+    <path d="M398 448h372a42 42 0 0 1 42 42v138H398V448z"/>
+  </g>
+</svg>
