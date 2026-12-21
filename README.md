@@ -38,12 +38,21 @@ CendoriRC/
 │   ├── lv_conf.h                 LVGL configuration (tick from esp_timer)
 │   └── README                    PlatformIO placeholder
 │
+├── monitor/
+│   └── filter_rcshot.py          Serial monitor filter (esp32-s3-dev): "shot" + Enter -> PNG
+│
 ├── scripts/
-│   └── fix_lang_flags.py         PlatformIO pre-build script: moves C-only / C++-only flags
-│                                 to the right compiler (fixes -Werror build break with ESP-IDF)
+│   ├── fix_lang_flags.py         PlatformIO pre-build script: moves C-only / C++-only flags
+│   │                             to the right compiler (fixes -Werror build break with ESP-IDF)
+│   └── dev_targets.py            Development build: "Screen capture" button in the PlatformIO sidebar
 │
 ├── tools/
-│   └── gen_fonts.sh              Regenerates the Korean subset fonts (lv_font_conv + Malgun Gothic)
+│   ├── gen_fonts.sh              Regenerates the Korean subset fonts (lv_font_conv + Malgun Gothic)
+│   ├── screenshot.py             Screen capture over the serial port (development build only)
+│   ├── screenshot.cmd            Double-click version of it
+│   ├── rc_status.py / .cmd       RC status screen from the serial log; S or Enter = screen capture; log to logs/
+│   ├── make_laptop_kit.py        dist/CendoriRC_Laptop.zip: the status screen for a laptop (own Python)
+│   └── auto_backup.py            10-minute automatic backup of uncommitted work (see 2.1)
 │
 ├── lib/  test/                   PlatformIO placeholders (README only)
 │
@@ -75,6 +84,10 @@ CendoriRC/
     │   │                         Setting, Power)
     │   └── backlight.h/.cpp      LEDC backlight with soft-start ramp (protects the PLC 5 V rail)
     │
+    ├── dev/                      ── Development build only (RC_DEV_TOOLS, not in the product) ──
+    │   ├── dev_tools.h           The switch and the list of test serial commands
+    │   └── screen_shot.h/.cpp    "shot": frame buffer → serial → tools/screenshot.py
+    │
     ├── port/                     ── Arduino → ESP-IDF shims (new) ──
     │   ├── esp_time.h            millis() / delay() / delayMicroseconds() over esp_timer/FreeRTOS
     │   ├── i2c_bus.h/.cpp        Shared I2C master (replaces Wire)
@@ -99,12 +112,66 @@ CendoriRC/
 ### 2.1 Build, flash, monitor
 
 ```bash
-pio run                       # build
-pio run -t upload             # flash over COM4 (esptool, 115200)
+pio run                       # build (product)
+pio run -t upload             # flash over COM7 (esptool, 115200)
 pio device monitor            # serial log, 115200, DTR/RTS off
+pio run -e esp32-s3-dev -t upload   # development build (test commands, below)
 ```
 
-* Close the serial monitor before flashing (COM4 can only be opened once).
+* Close the serial monitor before flashing (COM7 can only be opened once).
+* Two builds from the same sources: `esp32-s3-devkitc-1` = product (default)
+  and `esp32-s3-dev` = product + test serial commands (`shot`, `aim off/auto`,
+  `bl`; list in `src/dev/dev_tools.h`). The development build prints
+  `[DEV] DEV BUILD` at boot. Ship only the product build and do the last test
+  before shipping on it.
+* Screen capture (development build on the board): close the monitor, then
+  click PlatformIO sidebar > PROJECT TASKS > `esp32-s3-dev` > Custom >
+  Screen capture (~9 s, most of it PlatformIO starting), or double-click
+  `tools/screenshot.cmd` (~3 s). The data goes at 921600 baud (115200 if
+  that fails). The PNG goes to `screenshots/` (not in git) and opens. Command line:
+  `python tools/screenshot.py` with PlatformIO's Python
+  (`%USERPROFILE%\.platformio\penv\Scripts\python.exe`, has pyserial).
+* RC status screen + capture in one window: double-click `tools/rc_status.cmd`
+  (or Run Task "RC 상태 화면 (COM7)"). It shows the board state from the log;
+  press S or Enter in it for a screen capture (~2 s, PNG opens). While it
+  runs, `screenshot.cmd` and the sidebar button also work: they ask the
+  status screen to take the picture instead of failing on the busy port.
+  It also saves the whole serial log with the PC time to `logs/` (not in git,
+  a new file per start). With no port given it finds the board's port itself
+  (FTDI second channel).
+* Same tool for another Windows PC (laptop): run
+  `%LOCALAPPDATA%\Programs\Python\Python311\python.exe tools\make_laptop_kit.py`.
+  It builds `dist/CendoriRC_Laptop.zip` (~9 MB, not in git) with its own
+  Python and pyserial: unzip it there and double-click `RC_Status.cmd`.
+* Screen capture with the serial monitor open: open the monitor of
+  `esp32-s3-dev` and type `shot` + Enter (typing is not shown). The filter
+  `monitor/filter_rcshot.py` hides the data lines and saves / opens the PNG
+  (~9 s at the monitor's 115200 baud). Other log lines keep showing.
+* Automatic backup (this PC): Windows Task Scheduler task
+  `CendoriRC auto backup` runs `tools/auto_backup.py save` every 10 minutes.
+  It stores every file git sees (committed and new, exact bytes, no `.pio`,
+  no `screenshots/`) as a hidden snapshot `refs/backup/YYYYMMDD-HHMMSS`;
+  branches, commits and the staging area are not touched, and a run with no
+  change stores nothing. Snapshots older than 14 days are deleted.
+  Log: `.git/auto_backup.log`. With PlatformIO's Python:
+  * `python tools/auto_backup.py list [2026-12-16]` — snapshot times
+  * Something broke, time unknown — start from the part:
+    `history touch_buttons.cpp` (or a folder, `src/io`) lists the times it
+    changed with +/- lines; `diff "14:30" touch_buttons.cpp` shows what is
+    different now. A bare file name is searched.
+  * `restore "2026-12-16 14:30" [PATH ...]` — copy of that moment (or only
+    PATH) in `backup_restore/` (not in git), project untouched
+  * `restore "14:30" [PATH ...] --here` — project files (or only PATH) back
+    to that moment, the rest of the work stays. The state just before is
+    stored first and an `undo:` line is printed. Files made later stay.
+  * GitHub copy: once an hour the newest snapshot is uploaded to the private
+    repository (remote `mine`, supershopcover/cendori-work) as branch
+    `backup`, replaced each time (`push` = upload now). Only that branch is
+    written. Upload problems (offline, login) are logged and retried; the
+    local backup goes on.
+  * Stop: `Unregister-ScheduledTask "CendoriRC auto backup"` (PowerShell).
+* Any change to `platformio.ini` makes PlatformIO rebuild everything once
+  (about 5 minutes).
 * Change IDF options in `sdkconfig.defaults`, not in the generated `sdkconfig.*`.
 * After adding new Korean text to the UI, add its code points to
   `tools/gen_fonts.sh` and run `bash tools/gen_fonts.sh`; otherwise the glyphs
