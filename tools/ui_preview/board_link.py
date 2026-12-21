@@ -19,9 +19,10 @@ The board's screen: frame() asks for one picture with the development build's
 "shot N z" command (lines: src/dev/screen_shot.h, packing: src/dev/shot_lz.h).
 No key can be sent while a picture travels, and the board cannot be told to stop
 one, so the page takes pictures only between keys. The tab has one screen.
-"화면 불러오기" is off until turned on; while on, a picture follows each key.
-"화면 스크린샷" takes one picture of the board now, whether load is on or off.
-"다시 확인" checks the USB link only (see the page script in watch.py).
+"화면 불러오기" is off until turned on; while on, a picture is taken when it is
+turned on and 1.3 s after each web key. There is no timed loop. "화면 스크린샷"
+takes one picture of the board now, whether load is on or off. "다시 확인"
+checks the USB link only (see the page script in watch.py).
 Measured on the board 2026-12-18 (10 pictures each, all good):
   dark dashboard          27 KB packed   0.58 s
   light settings screen   99 KB packed   1.09 s   (the board packs for 0.15 - 0.21 s of that)

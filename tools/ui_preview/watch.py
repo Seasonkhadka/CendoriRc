@@ -4,9 +4,10 @@ Tabs:
   1) 시뮬레이터 (1화면)  - Live 800x480 LVGL screen + 8 physical touch buttons
   2) 실제 보드           - The screen and the 8 buttons of a real board (development
                            build) over USB serial: board_link.py. One screen, three
-                           buttons: "화면 불러오기" on/off (off by default; when on,
-                           a picture after each key), "다시 확인" (connection only),
-                           "화면 스크린샷" (one picture of the board now).
+                           buttons: "화면 불러오기" on/off (off by default; when
+                           on, a picture when turned on and after each web key),
+                           "다시 확인" (connection only), "화면 스크린샷" (one
+                           picture of the board now). No timed pictures.
   3) 전체 화면 보기      - All 17 real screens at a glance (click to zoom or jump)
 
 "설명서" (manual): a box laid over the left side of the page, opened and closed
@@ -1225,7 +1226,7 @@ HTML = """<!doctype html>
     </div>
 
     <div class="hints">
-      USB로 연결된 개발 보드의 화면과 버튼입니다. 「화면 불러오기」는 켜고 끌 수 있습니다. 켜져 있으면 버튼을 누른 뒤 약 2초 뒤에 화면을 가져옵니다.<br>
+      USB로 연결된 개발 보드의 화면과 버튼입니다. 「화면 불러오기」는 켜고 끌 수 있습니다. 켜면 지금 화면을 한 번 가져오고, 이 페이지의 버튼을 누른 뒤 약 2초 뒤에 다시 가져옵니다. 보드를 손으로 직접 누르면 웹은 모릅니다 — 그때는 화면 스크린샷입니다.<br>
       「화면 스크린샷」은 불러오기와 관계없이 지금 보드 화면을 한 번만 가져옵니다. 「다시 확인」은 연결만 다시 봅니다. 사진 한 장은 약 1초입니다. 그동안 누른 버튼은 사진이 끝난 뒤에 들어갑니다.<br><br>
       키보드 단축키: <kbd>P</kbd> 전원 · <kbd>S</kbd> 설정 · <kbd>←</kbd> <kbd>↑</kbd> <kbd>↓</kbd> <kbd>→</kbd> 방향 · <kbd>Enter</kbd> OK · <kbd>Esc</kbd> 뒤돌아가기 · 두 키 함께 누르기는 키보드로 · <kbd>H</kbd> 설명서
     </div>
@@ -1304,13 +1305,7 @@ function switchTab(tab) {
   }
   document.getElementById('screenBadge').style.display = tab === 'sim' ? '' : 'none';
   clearTimeout(boardFrameTimer);
-  if (tab === 'board') {
-    boardRefresh();
-    if (boardLiveOn) {
-      boardOwedLive = true;
-      boardFrameSoon(50);
-    }
-  }
+  if (tab === 'board') boardRefresh();
 }
 
 function openZoom(src, title) {
@@ -1621,16 +1616,16 @@ document.querySelectorAll('.key[data-btn]').forEach(el => {
 // Keys: the page sends the list of keys held now. While a key is down the list is sent again
 // every 400 ms (the board holds a key for 1.2 s per message), and an empty list lets go.
 // Screen: no key can be sent while a picture travels (dashboard ~0.6 s, settings screen ~1.1 s;
-// 6 s and more from a board whose firmware has no "shot N z" yet), so pictures are taken only
-// between keys (a picture every few seconds loaded the board enough to disturb its display,
-// 2026-12-21):
-//   "화면 불러오기" off (default): no picture after keys, and no timed picture
-//   "화면 불러오기" on: one picture when turned on, then one 1.3 s after a key is let go;
-//     on a slow screen, once no key has come for 3 s. 1.3 s: a dashboard slide ends
-//     1.0 - 1.25 s after the key, and a picture taken at 0.8 s made its last part slower
-//     (measured 2026-12-18: move 312-341 ms -> 323-411 ms, once 3 steps instead of 9)
+// 6 s and more from a board whose firmware has no "shot N z" yet). A picture every few seconds
+// loaded the board enough to disturb its display (2026-12-21), so there is no timed loop:
+//   "화면 불러오기" off (default): no picture
+//   "화면 불러오기" on: one picture when turned on, then one 1.3 s after a web key is let go.
+//     1.3 s: a dashboard slide ends 1.0 - 1.25 s after the key. A second picture right after
+//     the first, or a picture at 0.8 s, made the last part of the slide slower and Hangul on
+//     the web copy look broken (measured 2026-12-18: move 312-341 ms -> 323-411 ms).
 //   "화면 스크린샷": one picture of the board now on the same screen, whether load is on or off
 //   tab open / "다시 확인": connection check only, no picture
+//   a key on the board itself is not seen here: use 화면 스크린샷
 const rctx = document.getElementById('rlcd').getContext('2d');
 const rimg = rctx.createImageData(800, 480);
 let boardHeld = [];            // keys held now (two at most: the board's "key combo")
@@ -1639,8 +1634,8 @@ let boardWaiting = 0;
 let boardAlive = null;
 let boardOk = false;           // the board answered last time
 let boardLastMsg = '';
-let boardLiveOn = false;       // "화면 불러오기": pictures after keys, off until turned on
-let boardOwedLive = false;     // a load picture was asked for (turned on, or key let go while on)
+let boardLiveOn = false;       // "화면 불러오기": pictures after web keys, off until turned on
+let boardOwedLive = false;     // a load picture was asked for (turned on, or web key let go while on)
 let boardOwedShot = false;     // "화면 스크린샷": one picture, independent of load on/off
 let boardHasPic = false;       // a picture is on the one screen (keep it when load is off)
 let boardTookMs = 900;         // how long the last picture took
@@ -1733,7 +1728,8 @@ function boardFrame() {
       const took = performance.now() - t0;
       if (drawn || took > 2500) boardTookMs = took;
       boardWaiting--;
-      if (boardWantPicture()) boardFrameSoon(boardTookMs > 2500 ? 3000 : 400);
+      if (boardOwedShot) boardFrameSoon(400);
+      else if (boardOwedLive && boardLiveOn) boardFrameSoon(boardTookMs > 2500 ? 3000 : 1300);
     }
   });
 }
@@ -1759,7 +1755,7 @@ function boardPost(body) {
 
 function boardSync() {
   boardPost({ held: boardHeld });
-  if (!boardHeld.length && boardLiveOn) {  // let go: show what the key did, only while load is on
+  if (!boardHeld.length && boardLiveOn) {  // let go: show what the web key did
     boardOwedLive = true;
     boardFrameSoon(boardTookMs > 2500 ? 3000 : 1300);
   }
