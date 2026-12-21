@@ -3,6 +3,7 @@
 
 #include <cmath>
 #include <cstdlib>
+#include <cstring>
 
 #include "io/plc_protocol.h"
 #include "nvs.h"
@@ -10,6 +11,7 @@
 #include "port/nvs_util.h"
 #include "PlcService.h"
 #include "port/esp_time.h"
+#include "dev/dev_timing.h"
 #include "AiProtocol.h"
 #include "RcAuto.h"
 #include "RcConfig.h"
@@ -207,11 +209,30 @@ void RcController::init() {
 	notifyUi();
 }
 
+#if RC_DEV_TOOLS
+// Development build: every control command from the UI, one line, for the
+// scenario tests on the board (tools/rc_smoke.py) - same text as the simulator.
+#include <cstdarg>
+static void devCmd(const char* fmt, ...) {
+	char buf[96];
+	va_list ap;
+	va_start(ap, fmt);
+	vsnprintf(buf, sizeof(buf), fmt, ap);
+	va_end(ap);
+	printf("[CMD] %s\n", buf);
+}
+#else
+#define devCmd(...) ((void)0)
+#endif
+
 bool RcController::lockedOut(bool unlocking) const {
 	return m_dto.ahuLock && !unlocking;
 }
 
 void RcController::queueTx(uint8_t cmd) {
+#if RC_DEV_TOOLS
+	if( cmd == TX_CTRL ) dev_timing::change();
+#endif
 	for( uint8_t i = 0 ; i < m_txqLen ; i++ )
 		if( m_txq[i] == cmd ) return;
 	if( m_txqLen < TX_CMD_COUNT ) m_txq[m_txqLen++] = cmd;
@@ -320,6 +341,7 @@ void RcController::setAiForecast(const RC::AiForecast& f) {
 }
 
 bool RcController::setPowerState(bool powerOn) {
+	devCmd("ERV power %d", powerOn ? 1 : 0);
 	{
 		Guard g(m_mutex);
 		if( lockedOut(false) ) return false;
@@ -340,6 +362,7 @@ bool RcController::setPowerState(bool powerOn) {
 }
 
 bool RcController::setModeState(const std::string& mode) {
+	devCmd("ERV mode %s", mode.c_str());
 	RC::UiMode m;
 	if( mode == "ventilation" ) m = RC::UI_VENTILATION;
 	else if( mode == "bypass" ) m = RC::UI_BYPASS;
@@ -375,6 +398,14 @@ bool RcController::setModeState(const std::string& mode) {
 		}
 		const bool exh = m_dto.exhaust, sup = m_dto.supply;
 		m_dto.applyUiMode(m);	// 모드 비트만 변경, 풍량/전원/잠금/히터 유지
+		// 취침: 전열 / 바이패스 (양압·음압 포함) 에서는 유지, 청정 / 자동 / AI 로 바꾸면 해제
+		bool sleepOff = false;
+		if( m_dto.night && (m == RC::UI_CLEAN || m == RC::UI_AUTO || m == RC::UI_AI) ) {
+			m_dto.night = false;
+			m_sleepEnded = true;
+			sleepOff = true;
+			LOGI("Sleep mode: off (mode %s)", mode.c_str());
+		}
 		if( m == RC::UI_AI ) {	// AI 선택: 먼저 전열 + 풍량 0 전송, 그 뒤 프로토콜
 			m_dto.aiVolume = 0;
 			m_dto.aiBypass = false;
@@ -383,7 +414,7 @@ bool RcController::setModeState(const std::string& mode) {
 			m_aiChangedMs = millis();
 			LOGI("AI: selected -> heat exchange fan=0");
 		}
-		if( (exh != m_dto.exhaust || sup != m_dto.supply) && RC_SEND_FUNCTION_FRAME ) queueTx(TX_FUNC);
+		if( (sleepOff || exh != m_dto.exhaust || sup != m_dto.supply) && RC_SEND_FUNCTION_FRAME ) queueTx(TX_FUNC);
 		markLocalChange();
 		syncPressureVsp(true);	// 양압/음압 표 전송, 또는 다른 모드면 원래 표로 복귀
 	}
@@ -392,6 +423,7 @@ bool RcController::setModeState(const std::string& mode) {
 }
 
 bool RcController::setVolumeState(const std::string& volume) {
+	devCmd("ERV fan %s", volume.c_str());
 	long v = 0;
 	if( !parseUint(volume, 0, RC::VOLUME_MAX, v) ) {	// 0 = 풍량 0 (대시보드 설정 + ▲ 키). UI 화면은 1~3
 		LOGE("Volume out of range: %s", volume.c_str());
@@ -535,6 +567,7 @@ bool RcController::setDeviceId(int id) {
 }
 
 bool RcController::setReservationState(const std::string& reservation) {
+	devCmd("ERV timer %s", reservation.c_str());
 	static const std::string START = "start_reserve_";
 	static const std::string STOP = "stop_reserve_";
 
@@ -545,6 +578,13 @@ bool RcController::setReservationState(const std::string& reservation) {
 			if( lockedOut(false) ) return false;
 			if( sleep ) {
 				m_dto.night = true;	// 취침: 항상 약풍 (effectiveVolume)
+				// 취침은 전열 / 바이패스 (양압·음압 포함) 에서만: 청정 / 자동 / AI 이면 전열로 바꾸고 켬
+				// (그 모드로 바꾸면 취침이 꺼지는 규칙과 맞춤, 사용자 2026-12-18)
+				const RC::UiMode um = m_dto.uiMode();
+				if( um == RC::UI_CLEAN || um == RC::UI_AUTO || um == RC::UI_AI ) {
+					m_dto.applyUiMode(RC::UI_VENTILATION);
+					LOGI("Sleep mode: mode -> ventilation");
+				}
 			} else {
 				// 취소: 예약 대기 상태를 되돌리고 취침 해제
 				if( m_dto.mode == RC::START_RESERVE ) m_dto.mode = RC::STOP;
@@ -691,6 +731,7 @@ bool RcController::setFilterInitial(int x100) {
 }
 
 bool RcController::setFunctionState(const std::string& func, bool on) {
+	devCmd("ERV %s %d", func.c_str(), on ? 1 : 0);
 	{
 		Guard g(m_mutex);
 		const bool unlocking = (func == "lock" && !on);
@@ -714,6 +755,11 @@ bool RcController::setFunctionState(const std::string& func, bool on) {
 		} else if( func == "clean" ) {
 			if( on ) {
 				m_dto.applyUiMode(RC::UI_CLEAN);
+				if( m_dto.night ) {	// 청정으로 바꾸면 취침 해제 (setModeState 와 같음)
+					m_dto.night = false;
+					m_sleepEnded = true;
+					funcFrame = true;
+				}
 			} else if( m_dto.clean ) {
 				m_dto.applyUiMode(RC::UI_VENTILATION);
 			}
@@ -764,6 +810,60 @@ int RcController::reserveLeftMin() {
 	return left <= 0 ? 0 : (int)((left + 59999) / 60000);	// 올림: 9:30 남음 → 10
 }
 
+int RcController::sleepLeftMin() {
+	Guard g(m_mutex);
+	if( !m_sleepActive ) return -1;
+	const int32_t left = (int32_t)(m_sleepDueMs - millis());
+	return left <= 0 ? 0 : (int)((left + 59999) / 60000);	// 올림: 8:00 에서 시작
+}
+
+// 취침모드 (RC 예약 / MAIN 의 취침 비트 어느 쪽이든): 켜지면 RC_SLEEP_MIN 분 카운트,
+// 끝나면 취침 해제 (기능 프레임 + 제어 FLAG 로 MAIN 에도). 남은 분이 바뀔 때마다
+// 화면 갱신. 전원이 꺼졌다 켜지면 카운트는 다시 처음부터 (취침 상태는 NVS 에 남음).
+void RcController::tickSleep() {
+	bool notify = false;
+	{
+		Guard g(m_mutex);
+		if( !m_dto.night ) {
+			if( m_sleepActive ) notify = true;
+			m_sleepActive = false;
+			m_sleepShownMin = -1;
+		} else if( !m_sleepActive ) {
+			m_sleepActive = true;
+			m_sleepDueMs = millis() + (uint32_t)RC_SLEEP_MIN * 60000u;
+			m_sleepShownMin = RC_SLEEP_MIN;
+			LOGI("Sleep mode: %d min", RC_SLEEP_MIN);
+			notify = true;
+		} else {
+			const int32_t left = (int32_t)(m_sleepDueMs - millis());
+			if( left <= 0 ) {
+				m_dto.night = false;
+				m_sleepActive = false;
+				m_sleepShownMin = -1;
+				LOGI("Sleep mode: %d min done -> off", RC_SLEEP_MIN);
+				m_sleepEnded = true;
+				if( RC_SEND_FUNCTION_FRAME ) queueTx(TX_FUNC);
+				markLocalChange();
+				notify = true;
+			} else {
+				const int m = (int)((left + 59999) / 60000);
+				if( m != m_sleepShownMin ) {
+					m_sleepShownMin = m;
+					notify = true;
+				}
+			}
+		}
+	}
+	if( notify ) notifyUi();
+}
+
+bool RcController::takeSleepEnded() {
+	Guard g(m_mutex);
+	const bool e = m_sleepEnded;
+	m_sleepEnded = false;
+	return e;
+}
+
 int RcController::takeScreenRequest() {
 	Guard g(m_mutex);
 	const int f = m_resvFired;
@@ -811,6 +911,7 @@ void RcController::uiTick() {
 
 	if( RC_FILTER_LOCAL_COUNT ) countFilterTime();
 	tickReserve();
+	tickSleep();
 
 	if( m_refreshPending.exchange(false) ) {
 		dispatchUi();
@@ -932,8 +1033,54 @@ uint32_t RcController::loadFilterMinutes() {
 	return minutes;
 }
 
+#if RC_DEV_TOOLS
+// 개발용 빌드 전용 시험 (2026-12-17): 통신이 나쁠 때 체크섬(단순 합)을 우연히
+// 통과한 깨진 D5 (예: "D5 FF 30 00 FC 00" = 외기 235 C, 예비 비트까지 켜진
+// 에러 FC -> 가짜 FAN ERR) 를 막는다.
+//  - 예비 에러 비트 (0x10 / 0x08) 가 켜졌거나, 외기 -20~80 C / CO2 범위 밖이면 버림
+//  - 에러 바이트는 같은 값이 두 번 연속 와야 바뀜 (그 전까지는 이전 값 유지)
+// false = 버림. buf 에 반영할 프레임.
+static bool devCheckD5(const uint8_t in[6], uint8_t curErr, uint8_t buf[6]) {
+	static uint8_t s_errCand = 0;
+	static bool s_haveCand = false;
+	memcpy(buf, in, PLC::FRAME_LEN);
+	const char* why = nullptr;
+	if( in[4] & (PLC::RESV_ALARM | PLC::RESV_ERR) ) why = "reserved error bits";
+	else if( in[1] > 100 ) why = "outdoor temp above 80 C";
+	else if( in[2] > 50 || in[3] > 99 ) why = "CO2 out of range";
+	if( why ) {
+		printf("[PLC] D5 dropped (%s): %s\n", why, PlcService::toHex(in, PLC::FRAME_LEN).c_str());
+		return false;
+	}
+	if( in[4] == curErr ) {
+		s_haveCand = false;
+	} else if( s_haveCand && s_errCand == in[4] ) {
+		printf("[PLC] D5 error byte %02X -> %02X (seen twice)\n", curErr, in[4]);
+		s_haveCand = false;
+	} else {
+		s_errCand = in[4];
+		s_haveCand = true;
+		buf[4] = curErr;  // the old error byte until the new one comes again
+		printf("[PLC] D5 error byte %02X held until seen twice\n", in[4]);
+	}
+	return true;
+}
+#endif
+
 void RcController::handleFrame(const uint8_t frame[6]) {
 	LOGI("%02X RX: %s", frame[0], PlcService::toHex(frame, PLC::FRAME_LEN).c_str());
+#if RC_DEV_TOOLS
+	uint8_t checked[PLC::FRAME_LEN];
+	if( frame[0] == PLC::D5 ) {
+		uint8_t curErr;
+		{
+			Guard g(m_mutex);
+			curErr = m_dto.errCode;
+		}
+		if( !devCheckD5(frame, curErr, checked) ) return;
+		frame = checked;
+	}
+#endif
 
 	bool changed = false;
 	bool filterReset = false;

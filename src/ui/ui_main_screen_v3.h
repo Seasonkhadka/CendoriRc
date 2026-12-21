@@ -15,6 +15,8 @@
 
 #include <lvgl.h>
 
+#include "io/touch_buttons.h"
+
 namespace ui_main_screen_v3 {
 
 // Builds the dashboard into the given parent (a fresh blank screen from
@@ -66,5 +68,14 @@ void set_lock(bool locked);
 // is shown once ready ("정확도 92%"), before that "준비 중". show = false
 // brings the fan and timer rows back.
 void set_ai_forecast(bool show, const bool valid[6], const float value[6], int accuracy_pct, bool ready);
+
+// ▲ / ▼ pick a row of the 환기 card (▲ first: 모드, ▼ first: 예약; then
+// 모드 <-> 풍량 <-> 예약). On 모드 / 풍량, ◀ ▶ change the mode (전열 모드 /
+// 바이패스 / 청정 / 자동 / AI) or the fan (약 / 중 / 강): shown at once, sent
+// only with OK (Back cancels). On 예약, OK asks main.cpp to
+// open 예약 설정. ◀ ▶ change the dashboard only with nothing picked: Back
+// (or 30 s without a key) drops the pick first. AI mode: only the 모드 row.
+enum KeyResult { KEY_NOT_USED, KEY_USED, KEY_OPEN_TIMER };
+KeyResult handle_key(touch::Button b);
 
 } // namespace ui_main_screen_v3

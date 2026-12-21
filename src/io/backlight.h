@@ -31,6 +31,11 @@ void setDim(bool dim);
 bool isDim();
 // 0-100 (normally BL_LEVEL_PCT). Lower it if the panel blanks on PLC connect.
 void setBrightness(uint8_t percent);
+uint8_t brightness();
+uint8_t currentDuty();
+// PWM frequency on MP3302 EN (default 1000 Hz). Returns false if out of range.
+bool setFreq(uint32_t hz);
+uint32_t freqHz();
 
 // Non-blocking: advances the power-on soft-start ramp. Call every loop().
 void tick();

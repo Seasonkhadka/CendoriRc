@@ -1,0 +1,23 @@
+{
+  // 터미널 > 작업 실행(Run Task...) > "RC 상태 화면 (COM7)"
+  // 시리얼 로그를 한 화면에 한국어로 고정 표시합니다 (tools/rc_status.py, 읽기 전용).
+  // 업로드 전에는 이 터미널을 닫으세요 (같은 COM7을 씁니다).
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "RC 상태 화면 (COM7)",
+      "type": "process",
+      "command": "python",
+      "args": ["${workspaceFolder}/tools/rc_status.py", "COM7"],
+      "isBackground": true,
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "always",
+        "panel": "dedicated",
+        "focus": true,
+        "clear": true,
+        "showReuseMessage": false
+      }
+    }
+  ]
+}

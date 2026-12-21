@@ -14,6 +14,8 @@
  * 센서마다 모델 오차와 "변화 없음" 오차를 함께 재서, 모델이 더 정확할 때만 모델 값을 낸다
  * (아니면 3분 평균 유지). 학습은 항상 계속. 학습 전 (가중치 0) 은 "현재값 유지" 예측. 학습 결과는 NVS ("ai"/"model") 에 30분마다 저장.
  * 센서값이 없는 분은 예측 / 학습하지 않는다.
+ * TVOC 는 재시작 뒤 1 ~ 5분째 표본을 기록하지 않는다 (센서가 낮게 읽는다): 화면 예측은 지금 값,
+ * 검증 / 학습 없음. 그래서 재시작 21 ~ 25분째의 검증에는 TVOC 가 없다.
  */
 namespace ai_predict {
 
@@ -31,6 +33,7 @@ struct Inputs {
 	float outdoorC = 0;
 	bool clock = false;			// hour / minute 유효
 	int hour = 0, minute = 0;
+	int year = 0, month = 0, day = 0;	// clock 일 때의 날짜 (평일 / 주말 구분, rc/AiRule)
 };
 
 struct Forecast {
@@ -63,6 +66,9 @@ const Forecast& forecast();
 
 // 마지막 sample() 의 검증 결과 (done = false: 이번 분은 비교할 예측 없음)
 const Check& lastCheck();
+
+// 개발용 빌드: 배운 "시각별 평소 변화" 표를 시리얼로 출력 (rc/AiRule). 제품용에서는 아무것도 안 함
+void printRule();
 
 }  // namespace ai_predict
 

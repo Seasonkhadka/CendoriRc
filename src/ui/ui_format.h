@@ -22,11 +22,11 @@ void clock(char *buf, size_t n, int hour24, int minute);
 // "2026/11/17 01:33 PM"
 void datetime(char *buf, size_t n, int year, int month, int day, int hour24, int minute);
 
-// Timer type 1 -> 가동예약, 2 -> 정지예약.
+// Timer type 1 -> 가동예약, 2 -> 정지예약, 3 -> 취침 모드 (8 h countdown).
 const char *timer_name(int type);
 
-// Dashboards A / B timer row: "가동예약 00:10", invisible (keeps its space)
-// when type is not 1 or 2.
+// Dashboards A / B timer row: "가동예약 0:10", "취침 모드 8:00"; invisible
+// (keeps its space) when type is not 1..3.
 void timer_row(lv_obj_t *row, lv_obj_t *label, int type, int minutes);
 
 // Mode badge names by RC::UiMode index (전열 모드, 바이패스, 청정, 자동, AI, 양압,

@@ -8,6 +8,8 @@
 
 #include <lvgl.h>
 
+#include "io/touch_buttons.h"
+
 namespace ui_main_screen {
 
 lv_obj_t *create(lv_obj_t *parent);
@@ -33,5 +35,12 @@ void set_lock(bool locked);
 // AI mode only: the 20-minute forecast table under the fan rings (the timer
 // row hides). valid / value in ai_predict order.
 void set_ai_forecast(bool show, const bool valid[6], const float value[6], int accuracy_pct, bool ready);
+
+// ▲ / ▼ frame the 모드 badge / the fan rings; ◀ ▶ then pick the mode or the fan
+// (shown at once, the mode in yellow; nothing is sent yet). OK sends what was
+// picked (ui_erv_pick). Back (or 30 s without a key) drops the frame and
+// cancels what was not sent; ◀ ▶ change the dashboard only with no frame.
+// Returns true if the key was used.
+bool handle_key(touch::Button b);
 
 } // namespace ui_main_screen

@@ -13,12 +13,15 @@
  *     it is sent AIM_WRITE_DEBOUNCE_MS after the last change.
  *   - A value equal to what the AC has is never sent.
  *   - Read-back AIM_VERIFY_DELAY_MS after the echo, up to AIM_VERIFY_TRIES.
+ *     A pending value is also taken as applied when the poll cycle reads it.
  *   - Mode / fan only: an ignored write is sent again, but not after the AC
- *     was switched off or took another value by itself. Mode: every ~20 s
- *     with no limit (AIM_MODE_SENDS 0); cool <-> heat: every
+ *     was switched off or took another value by itself. Mode: every
+ *     AIM_RESEND_GAP_MS with no limit (AIM_MODE_SENDS 0); cool <-> heat: every
  *     AIM_CHANGEOVER_GAP_MS, also with no limit (AIM_CHANGEOVER_SENDS 0);
  *     refusedMask ("변경 불가") only when its retries stop unapplied. Fan:
- *     AIM_SENDS in all; while heating sent once, no retries.
+ *     AIM_SENDS in all; while heating sent once, no retries. A resend gets no
+ *     read-backs (the poll cycle watches it). Asked while the AC is off: held
+ *     after the first send, sent again as soon as the AC is on.
  *   - Poll cycle every AIM_POLL_MS: 04 0-1 | 03 2-6 | 04 7 | 03 8 | 04 9 |
  *     04 11 | 03 16 (purify only). The cycle stops after the first job
  *     unless reg 0 == 0, so values are only taken while the AIM sees the AC.
@@ -119,6 +122,8 @@ private:
   void dropControl();
   void storeReg(uint8_t r, uint16_t v, uint32_t now);
   bool mayResend(uint8_t r) const;
+  void applied(uint8_t r, uint32_t now);
+  void giveUp(uint8_t r);
   bool pollJobEnabled(int i) const;
 
   uint8_t m_addr = AIM_ADDR_DEFAULT;
@@ -147,7 +152,10 @@ private:
   uint8_t m_sends[REG_COUNT] = {};  // writes of the pending value so far
   uint8_t m_sendsMax[REG_COUNT] = {};  // writes allowed for the pending value, 0 = no limit
   bool m_changeover = false;        // pending mode is cool <-> heat
-  uint32_t m_sentAt = 0;            // last mode write (changeover: next one AIM_CHANGEOVER_GAP_MS later)
+  uint32_t m_modeAskedAt = 0;       // when the pending mode was asked (fan / temp hold limit)
+  uint32_t m_sentAt[REG_COUNT] = {};  // last write of the pending value
+  uint32_t m_waitMask = 0;          // ignored so far: next send after the gap, poll cycle watches
+  uint32_t m_offHold = 0;           // waiting while the AC is off: sent as soon as it is on
   uint16_t m_from[REG_COUNT] = {};  // AC value when the change was asked
   bool m_fromOn[REG_COUNT] = {};    // AC was on then
 

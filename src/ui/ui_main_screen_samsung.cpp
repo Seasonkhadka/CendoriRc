@@ -11,6 +11,7 @@
 #include "aim/AcController.h"
 #include "rc/RcCaps.h"
 #include "fonts/ui_fonts.h"
+#include "rc/RcConfig.h"
 #include "rc/RcController.h"
 #include "rc/RcDto.h"
 #include "ui_dashboard_chrome.h"
@@ -66,6 +67,7 @@ struct Erv {
   int filterPct = -1;  // -1 = no filter info
   int resvKind = 0;    // 0 none, 1 start, 2 stop reservation
   int resvMin = 0;
+  bool locked = false;  // 잠금
 };
 Erv s_erv;
 
@@ -77,7 +79,7 @@ uint32_t s_searchSince = 0;   // Link::Searching since (0 = not searching)
 bool s_lastLost = false;
 
 // focus / edit
-int s_focus = 0;  // 0 냉난방, 1 환기
+int s_focus = -1;  // -1 none (◀ ▶ change the dashboard), 0 냉난방, 1 환기
 bool s_editing = false;
 int s_item = 0;   // AC: 0 temp 1 mode 2 fan / 환기: 0 mode 1 fan
 int s_eMode = 0, s_eTemp = 0, s_eFan = 0;
@@ -117,7 +119,7 @@ lv_obj_t *s_aiLine = nullptr;  // reserved for AI integration: built, hidden
 lv_obj_t *s_vCard = nullptr, *s_vBody = nullptr;
 lv_obj_t *s_vBadgeSlot = nullptr, *s_vBadge = nullptr, *s_vMsg = nullptr;
 lv_obj_t *s_vFanSlot = nullptr, *s_vSeg[3] = {}, *s_vLvl = nullptr;
-lv_obj_t *s_vFilter = nullptr, *s_vResv = nullptr, *s_vResvText = nullptr, *s_vHint = nullptr;
+lv_obj_t *s_vFilter = nullptr, *s_vLock = nullptr, *s_vResv = nullptr, *s_vResvText = nullptr, *s_vHint = nullptr;
 
 // ---- helpers ------------------------------------------------------------------
 
@@ -160,16 +162,16 @@ void set_focus_frame(lv_obj_t *card, bool on) {
   lv_obj_set_style_shadow_opa(card, LV_OPA_40, 0);
 }
 
-// "◀▶ 항목 · ▲▼ 변경 · OK 저장 · ↵ 취소" key hint (symbols from Montserrat).
+// "▲▼ 항목 · ◀▶ 변경 · OK 저장 · ↵ 취소" key hint (symbols from Montserrat).
 lv_obj_t *make_hint(lv_obj_t *parent) {
   lv_obj_t *row = make_plain(parent);
   lv_obj_set_size(row, LV_SIZE_CONTENT, 18);
   lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
   lv_obj_set_flex_align(row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
   lv_obj_set_style_pad_column(row, 3, 0);
-  make_label(row, LV_SYMBOL_LEFT LV_SYMBOL_RIGHT, &lv_font_montserrat_14, ACCENT_CYAN);
-  make_label(row, tr("항목 ·", "Item ·"), &ui_font_xs, TEXT_SECONDARY);
   make_label(row, LV_SYMBOL_UP LV_SYMBOL_DOWN, &lv_font_montserrat_14, ACCENT_CYAN);
+  make_label(row, tr("항목 ·", "Item ·"), &ui_font_xs, TEXT_SECONDARY);
+  make_label(row, LV_SYMBOL_LEFT LV_SYMBOL_RIGHT, &lv_font_montserrat_14, ACCENT_CYAN);
   make_label(row, tr("변경 ·", "Change ·"), &ui_font_xs, TEXT_SECONDARY);
   make_label(row, "OK", &ui_font_xs, ACCENT_CYAN);
   make_label(row, tr("저장 ·", "Save ·"), &ui_font_xs, TEXT_SECONDARY);
@@ -190,6 +192,11 @@ int temp_min(int mode) { return aim::AimClient::tempMinX10((Mode)mode); }
 void clamp_edit_temp() {
   if (s_eTemp < temp_min(s_eMode)) s_eTemp = temp_min(s_eMode);
   if (s_eTemp > AIM_TEMP_MAX_X10) s_eTemp = AIM_TEMP_MAX_X10;
+}
+
+void clamp_edit_fan() {
+  if (s_eMode == (int)Mode::Auto) s_eFan = 0;
+  else if (s_eFan < 1 || s_eFan >= AIM_FAN_STEPS) s_eFan = 1;
 }
 
 void notice(int card, const char *msg) {
@@ -232,8 +239,9 @@ void render_ac() {
     lv_obj_set_style_bg_color(s_acDot, c(TEXT_DIM), 0);
     lv_label_set_text(s_acTemp, "--");
   } else {
-    if (ui_lang::en()) snprintf(buf, sizeof(buf), "%s", kAcUp[mode]);
-    else snprintf(buf, sizeof(buf), "%s (%s)", kModeKo[mode], kAcUp[mode]);
+    // "<  냉방 (COOL)  >": ◀ ▶ change the mode (OK first to edit)
+    if (ui_lang::en()) snprintf(buf, sizeof(buf), "<  %s  >", kAcUp[mode]);
+    else snprintf(buf, sizeof(buf), "<  %s (%s)  >", kModeKo[mode], kAcUp[mode]);
     lv_label_set_text(s_acBadge, buf);
     lv_obj_set_style_bg_color(s_acDot, c(kAcColor[mode]), 0);
     if (mode == (int)Mode::Fan) snprintf(buf, sizeof(buf), "--");  // 송풍: no set temp
@@ -242,8 +250,17 @@ void render_ac() {
   }
   lv_obj_set_style_opa(s_acTempSlot, data && mode == (int)Mode::Fan ? LV_OPA_30 : LV_OPA_COVER, 0);
 
-  for (int i = 0; i < AIM_FAN_STEPS; i++) {
-    const bool lit = data && i == fan;
+  const bool autoMode = data && mode == (int)Mode::Auto;
+  show(s_acFanBar[0], autoMode);
+  show(s_acFanLbl[0], autoMode);
+  if (autoMode) {
+    lv_obj_set_style_bg_color(s_acFanBar[0], c(ACCENT_CYAN), 0);
+    lv_obj_set_style_text_color(s_acFanLbl[0], c(TEXT_PRIMARY), 0);
+  }
+  for (int i = 1; i < AIM_FAN_STEPS; i++) {
+    show(s_acFanBar[i], !autoMode);
+    show(s_acFanLbl[i], !autoMode);
+    const bool lit = data && !autoMode && i == fan;
     lv_obj_set_style_bg_color(s_acFanBar[i], c(lit ? ACCENT_CYAN : TRACK), 0);
     lv_obj_set_style_text_color(s_acFanLbl[i], c(lit ? TEXT_PRIMARY : TEXT_DIM), 0);
   }
@@ -272,7 +289,7 @@ void render_ac() {
     txt = tr("변경 불가 · 에어컨 값 표시", "Cannot change · AC value shown");
     col = WARN;
   } else if (a.failedMask & kAcRegs) {
-    txt = tr("적용 실패 · 에어컨 값 표시", "Not applied · AC value shown");
+    txt = tr("적용 안 됨 · 다시 시도해 주세요", "Not applied · try again");
     col = WARN;
   } else if (a.errorCode()) {
     snprintf(buf, sizeof(buf), tr("에어컨 에러 E%u", "AC error E%u"), a.errorCode());
@@ -296,15 +313,18 @@ void render_ac() {
 void render_vent() {
   const Erv &v = s_erv;
   const bool edit = s_editing && s_focus == 1;
-  char buf[48];
+  char buf[64];
 
   if (edit && s_eVMode >= 0) {
     const int vm = kVentMode[s_eVMode];
-    if (ui_lang::en()) snprintf(buf, sizeof(buf), "%s", ui_format::mode_en(vm));
-    else snprintf(buf, sizeof(buf), "%s (%s)", ui_format::mode_ko(vm), ui_format::mode_en(vm));
+    if (ui_lang::en()) snprintf(buf, sizeof(buf), "<  %s  >", ui_format::mode_en(vm));
+    else snprintf(buf, sizeof(buf), "<  %s (%s)  >", ui_format::mode_ko(vm), ui_format::mode_en(vm));
+    lv_label_set_text(s_vBadge, buf);
+  } else if (v.known) {
+    snprintf(buf, sizeof(buf), "<  %s  >", v.badge);  // ◀ ▶ change the mode (OK first to edit)
     lv_label_set_text(s_vBadge, buf);
   } else {
-    lv_label_set_text(s_vBadge, v.known ? v.badge : "--");
+    lv_label_set_text(s_vBadge, "--");
   }
 
   const int lvl = edit ? s_eVol : (v.running ? v.effVolume : 0);
@@ -317,15 +337,20 @@ void render_vent() {
     lv_obj_set_style_text_color(s_vFilter, c(v.filterPct <= 10 ? WARN : GOOD), 0);
   }
   show(s_vFilter, v.filterPct >= 0);
+  show(s_vLock, v.locked);
 
   if (v.resvKind) {
-    snprintf(buf, sizeof(buf), "%s %d:%02d", v.resvKind == 1 ? tr("가동예약", "Start in") : tr("정지예약", "Stop in"),
+    snprintf(buf, sizeof(buf), "%s %d:%02d",
+             v.resvKind == 1 ? tr("가동예약", "Start in") : v.resvKind == 2 ? tr("정지예약", "Stop in") : tr("취침 모드", "Sleep"),
              v.resvMin / 60, v.resvMin % 60);
     lv_label_set_text(s_vResvText, buf);
   }
   lv_obj_set_style_opa(s_vBody, (v.running || edit) ? LV_OPA_COVER : LV_OPA_50, 0);
 
-  show(s_vResv, !edit && v.resvKind);
+  // While the card is edited the key hint takes the bottom line: the timer / sleep
+  // row moves up above it instead of hiding (user 2026-12-18).
+  lv_obj_align(s_vResv, LV_ALIGN_BOTTOM_LEFT, 14, edit ? -30 : -8);
+  show(s_vResv, v.resvKind);
   show(s_vHint, edit);
   const bool msg = s_msg && s_msgCard == 1;
   if (msg) lv_label_set_text(s_vMsg, s_msg);
@@ -491,16 +516,30 @@ void build_ac(lv_obj_t *col) {
   lv_obj_t *wind = make_label(s_acBody, tr("바람세기", "Fan speed"), &ui_font_xs, TEXT_SECONDARY);
   lv_obj_set_pos(wind, 232, 32);
   s_acFanSlot = make_slot(s_acBody, 226, 50, 200, 38);
-  for (int i = 0; i < AIM_FAN_STEPS; i++) {
+  // [0]: 자동모드 전용 단일 막대바 (2/3 길이)
+  s_acFanBar[0] = make_plain(s_acFanSlot);
+  lv_obj_set_size(s_acFanBar[0], 126, 8);
+  lv_obj_set_pos(s_acFanBar[0], 6, 6);
+  lv_obj_set_style_radius(s_acFanBar[0], 4, 0);
+  lv_obj_set_style_bg_opa(s_acFanBar[0], LV_OPA_COVER, 0);
+  s_acFanLbl[0] = make_label(s_acFanSlot, tr(kFanKo[0], kFanEn[0]), &ui_font_xs, TEXT_DIM);
+  lv_obj_set_width(s_acFanLbl[0], 126);
+  lv_obj_set_style_text_align(s_acFanLbl[0], LV_TEXT_ALIGN_CENTER, 0);
+  lv_obj_set_pos(s_acFanLbl[0], 6, 17);
+  lv_obj_add_flag(s_acFanBar[0], LV_OBJ_FLAG_HIDDEN);
+  lv_obj_add_flag(s_acFanLbl[0], LV_OBJ_FLAG_HIDDEN);
+  // [1..3]: 자동모드 외 3단계 (약 / 중 / 강)
+  for (int i = 1; i < AIM_FAN_STEPS; i++) {
+    const int j = i - 1;
     s_acFanBar[i] = make_plain(s_acFanSlot);
-    lv_obj_set_size(s_acFanBar[i], 40, 8);
-    lv_obj_set_pos(s_acFanBar[i], 6 + i * 48, 6);
+    lv_obj_set_size(s_acFanBar[i], 57, 8);
+    lv_obj_set_pos(s_acFanBar[i], 6 + j * 65, 6);
     lv_obj_set_style_radius(s_acFanBar[i], 4, 0);
     lv_obj_set_style_bg_opa(s_acFanBar[i], LV_OPA_COVER, 0);
     s_acFanLbl[i] = make_label(s_acFanSlot, tr(kFanKo[i], kFanEn[i]), &ui_font_xs, TEXT_DIM);
-    lv_obj_set_width(s_acFanLbl[i], 48);
+    lv_obj_set_width(s_acFanLbl[i], 60);
     lv_obj_set_style_text_align(s_acFanLbl[i], LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_set_pos(s_acFanLbl[i], 2 + i * 48, 17);
+    lv_obj_set_pos(s_acFanLbl[i], 4 + j * 65, 17);
   }
 
   s_acIndoor = make_label(s_acBody, "", &ui_font_xs, TEXT_SECONDARY);
@@ -526,7 +565,7 @@ void build_ai_line(lv_obj_t *col) {
 void build_vent(lv_obj_t *col) {
   s_vCard = make_card(col, LV_PCT(100), 116);
   lv_obj_set_flex_grow(s_vCard, 1);
-  make_label(s_vCard, tr("환기", "Vent"), &ui_font_xs, TEXT_DIM);
+  make_label(s_vCard, tr("환기", "ERV"), &ui_font_xs, TEXT_DIM);
   lv_obj_set_pos(lv_obj_get_child(s_vCard, 0), 14, 9);
 
   s_vBody = make_plain(s_vCard);
@@ -554,13 +593,19 @@ void build_vent(lv_obj_t *col) {
   lv_obj_align(s_vFilter, LV_ALIGN_TOP_RIGHT, -14, 48);
   lv_obj_add_flag(s_vFilter, LV_OBJ_FLAG_HIDDEN);
 
+  // 잠금 (ERV only, so on this card): bottom right corner, 2 mm (15 px) from both edges.
+  // The drawn lock is 5 px in from the right of its box and 4 px up from the bottom.
+  s_vLock = ui_icons::lock(s_vCard, 26, c(WARN));
+  lv_obj_align(s_vLock, LV_ALIGN_BOTTOM_RIGHT, -15 + 5, -15 + 4);
+  lv_obj_add_flag(s_vLock, LV_OBJ_FLAG_HIDDEN);
+
   s_vResv = make_plain(s_vCard);
-  lv_obj_set_size(s_vResv, LV_SIZE_CONTENT, 18);
+  lv_obj_set_size(s_vResv, LV_SIZE_CONTENT, 24);
   lv_obj_set_flex_flow(s_vResv, LV_FLEX_FLOW_ROW);
   lv_obj_set_flex_align(s_vResv, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
   lv_obj_set_style_pad_column(s_vResv, 4, 0);
-  ui_icons::clock(s_vResv, 14, c(TEXT_SECONDARY));
-  s_vResvText = make_label(s_vResv, "", &ui_font_xs, TEXT_SECONDARY);
+  ui_icons::clock(s_vResv, 18, c(TEXT_SECONDARY));  // 18 px: easy to read (user 2026-12-18)
+  s_vResvText = make_label(s_vResv, "", &ui_font_sm, TEXT_SECONDARY);
   lv_obj_align(s_vResv, LV_ALIGN_BOTTOM_LEFT, 14, -8);
   lv_obj_add_flag(s_vResv, LV_OBJ_FLAG_HIDDEN);
 
@@ -615,6 +660,7 @@ void enter_edit() {
     s_eTemp = s_ac.setX10();
     s_eFan = s_ac.fan();
     clamp_edit_temp();
+    clamp_edit_fan();
     s_item = s_eMode == (int)Mode::Fan ? 1 : 0;
   } else {
     if (!s_erv.known) return;
@@ -635,7 +681,11 @@ void save_edit() {
     auto good = [](aim::Result r) { return r == aim::Result::Ok || r == aim::Result::Unchanged; };
     if (s_eMode != (int)s_ac.mode()) ok &= good(ac.setMode((Mode)s_eMode));
     if (s_eMode != (int)Mode::Fan && s_eTemp != s_ac.setX10()) ok &= good(ac.setTempX10(s_eTemp));
-    if (s_eFan != (int)s_ac.fan()) ok &= good(ac.setFan((uint8_t)s_eFan));
+    if (s_eMode == (int)Mode::Auto) {
+      if (s_eMode != (int)s_ac.mode() && s_ac.fan() != 0) ok &= good(ac.setFan(0));
+    } else if (s_eFan != (int)s_ac.fan()) {
+      ok &= good(ac.setFan((uint8_t)s_eFan));
+    }
     s_ac = ac.snapshot();  // shows "적용 중..." at once
   } else {
     RcController &rc = RcController::instance();
@@ -649,7 +699,9 @@ void move_item(int dir) {
   const int n = s_focus == 0 ? 3 : 2;
   for (int k = 0; k < n; k++) {
     s_item = (s_item + n + dir) % n;
-    if (!(s_focus == 0 && s_item == 0 && s_eMode == (int)Mode::Fan)) break;  // 송풍: no set temp
+    if (s_focus == 0 && s_item == 0 && s_eMode == (int)Mode::Fan) continue;   // 송풍: no set temp
+    if (s_focus == 0 && s_item == 2 && s_eMode == (int)Mode::Auto) continue;  // 자동: fan fixed to 자동
+    break;
   }
 }
 
@@ -661,8 +713,15 @@ void change_value(int dir) {
     } else if (s_item == 1) {
       s_eMode = (s_eMode + kModes + dir) % kModes;
       clamp_edit_temp();
+      clamp_edit_fan();
     } else {
-      s_eFan = (s_eFan + AIM_FAN_STEPS + dir) % AIM_FAN_STEPS;
+      if (s_eMode == (int)Mode::Auto) {
+        s_eFan = 0;
+      } else {
+        // 1..3 (약, 중, 강), no wrap: 강 ▶ stays 강, 약 ◀ stays 약
+        const int cur = (s_eFan >= 1 && s_eFan < AIM_FAN_STEPS) ? s_eFan : 1;
+        s_eFan = cur + dir < 1 ? 1 : cur + dir > AIM_FAN_STEPS - 1 ? AIM_FAN_STEPS - 1 : cur + dir;
+      }
     }
   } else if (s_item == 0) {
     // Modes this unit does not have (기기 설정 > 기능 설정) are skipped.
@@ -682,7 +741,7 @@ void change_value(int dir) {
 // OK held 2 s: the focused device ON / OFF.
 void toggle_power() {
   s_editing = false;
-  if (s_focus == 0) {
+  if (s_focus == 0) {  // 냉난방 (only called with a card framed)
     if (!s_ac.controllable()) {
       notice(0, tr("에어컨 제어 불가 · 통신 확인", "AC not controllable · check link"));
       return;
@@ -719,7 +778,8 @@ void tick(lv_timer_t *) {
     s_lostShownAt = 0;
   }
 
-  if (shown && link_on() && !due_popup() && touch::isPressed(touch::Button::Ok)) {
+  // Only with a card framed: with nothing framed, OK is the dashboards' "main screen" key.
+  if (shown && link_on() && !due_popup() && s_focus >= 0 && touch::isPressed(touch::Button::Ok)) {
     if (!s_okDown) s_okDown = now ? now : 1;
     if (!s_okFired && now - s_okDown >= kOkLongMs) {
       s_okFired = true;
@@ -732,8 +792,8 @@ void tick(lv_timer_t *) {
     s_okFired = false;
   }
 
-  if (shown && !s_editing && s_focus != 0 && now - s_lastKey >= AIM_FOCUS_IDLE_S * 1000u) {
-    s_focus = 0;
+  if (shown && !s_editing && s_focus >= 0 && now - s_lastKey >= AIM_FOCUS_IDLE_S * 1000u) {
+    s_focus = -1;
     dirty = true;
   }
   if (dirty) render();
@@ -868,9 +928,19 @@ void set_erv(const RcDto &rc, const char *badge) {
   s_erv.effVolume = rc.effectiveVolume();
   snprintf(s_erv.badge, sizeof(s_erv.badge), "%s", badge);
   s_erv.filterPct = rc.hasFilterInfo() ? rc.filterRemainPct() : -1;
-  s_erv.resvKind = rc.mode == RC::START_RESERVE ? 1 : rc.mode == RC::STOP_RESERVE ? 2 : 0;
-  s_erv.resvMin = s_erv.resvKind == 1 ? rc.startMin : s_erv.resvKind == 2 ? rc.stopMin : 0;
+  // 1 start / 2 stop timer, 3 sleep mode: time left under the 풍량 row
+  s_erv.resvKind = rc.mode == RC::START_RESERVE ? 1 : rc.mode == RC::STOP_RESERVE ? 2 : rc.night ? 3 : 0;
+  int left = -1;
+  if (s_erv.resvKind == 3) left = RcController::instance().sleepLeftMin();
+  else if (s_erv.resvKind) left = RcController::instance().reserveLeftMin();
+  s_erv.resvMin = left >= 0                ? left
+                  : s_erv.resvKind == 1 ? rc.startMin
+                  : s_erv.resvKind == 2 ? rc.stopMin
+                  : s_erv.resvKind == 3 ? RC_SLEEP_MIN
+                                        : 0;
+  s_erv.locked = rc.ahuLock;
   if (!(s_editing && s_focus == 1)) render();
+  else show(s_vLock, s_erv.locked);
 }
 
 LinkView link_view() {
@@ -895,23 +965,34 @@ bool handle_key(touch::Button b) {
     }
     return b == Button::Ok || b == Button::Up || b == Button::Down || b == Button::Back;
   }
-  if (!link_on()) return false;
   bool used = true;
   if (s_editing) {
     switch (b) {
-      case Button::Up: change_value(+1); break;
-      case Button::Down: change_value(-1); break;
-      case Button::Left: move_item(-1); break;
-      case Button::Right: move_item(+1); break;
+      case Button::Up: move_item(-1); break;      // ▲ ▼: item
+      case Button::Down: move_item(+1); break;
+      case Button::Left: change_value(-1); break;  // ◀ ▶: value
+      case Button::Right: change_value(+1); break;
       case Button::Ok: save_edit(); break;
       case Button::Back: s_editing = false; break;
       default: used = false; break;
     }
   } else {
     switch (b) {
-      case Button::Up: s_focus = 0; break;
+      // Samsung link off (dash 4 without the AC): only the 환기 card.
+      case Button::Up: s_focus = link_on() ? 0 : 1; break;
       case Button::Down: s_focus = 1; break;
-      case Button::Ok: enter_edit(); break;
+      case Button::Ok:  // nothing framed: main.cpp makes this the main dashboard
+        if (s_focus >= 0) enter_edit();
+        else used = false;
+        break;
+      case Button::Back:  // drop the frame; then ◀ ▶ change the dashboard
+        if (s_focus < 0) used = false;
+        else s_focus = -1;
+        break;
+      case Button::Left:
+      case Button::Right:
+        used = s_focus >= 0;  // a card is framed: Back first
+        break;
       default: used = false; break;
     }
   }

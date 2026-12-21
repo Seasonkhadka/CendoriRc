@@ -152,6 +152,10 @@ Stats AcController::stats() {
 
 Result AcController::logResult(const char *what, int value, Result r) {
   printf("[AIM] %lu ms %s %d -> %s\n", (unsigned long)nowMs(), what, value, resultName(r));
+#if RC_DEV_TOOLS
+  // same form as the simulator (scenario tests): "AC mode 4", "AC set 240", "AC fan 3", "AC power 1"
+  printf("[CMD] AC %s %d\n", strcmp(what, "set temp x10") == 0 ? "set" : what, value);
+#endif
   return r;
 }
 

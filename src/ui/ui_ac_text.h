@@ -14,9 +14,9 @@ namespace ui_ac_text {
 
 inline const char *const kModeKo[5] = {"자동", "냉방", "제습", "송풍", "난방"};
 inline const char *const kModeEn[5] = {"Auto", "Cool", "Dry", "Fan", "Heat"};
-// ⚠ AIM_FAN_STEPS labels, to verify on site
-inline const char *const kFanKo[AIM_FAN_STEPS] = {"자동", "미풍", "약풍", "강풍"};
-inline const char *const kFanEn[AIM_FAN_STEPS] = {"Auto", "Breeze", "Low", "High"};
+// reg 4: 0 auto (자동모드 전용), 1..3 약 / 중 / 강 (나머지 모드 3단계)
+inline const char *const kFanKo[AIM_FAN_STEPS] = {"자동", "약", "중", "강"};
+inline const char *const kFanEn[AIM_FAN_STEPS] = {"Auto", "Low", "Mid", "High"};
 
 // Tenths of °C -> "24.0" / "-3.5" (no unit).
 inline void formatX10(char *buf, size_t n, int x10) {

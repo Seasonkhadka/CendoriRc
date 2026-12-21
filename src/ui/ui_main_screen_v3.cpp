@@ -6,6 +6,8 @@
 #include "ui_lang.h"
 #include "ui_fan_fill.h"
 #include "ui_format.h"
+#include "ui_erv_pick.h"
+#include <string>
 
 #include <math.h>
 #include <stdio.h>
@@ -81,7 +83,7 @@ bool s_fanErr = false;
 int s_fanVsp[2] = {};              // 급기, 배기 in 0.05 V units (0 = fan not running)
 lv_obj_t *s_fanIcon = nullptr;
 lv_obj_t *s_fanLevel = nullptr;
-lv_obj_t *s_lock_icon = nullptr;  // in the airflow panel under the 급기 / 배기 names, visible while locked
+lv_obj_t *s_lock_icon = nullptr;  // bottom left of the airflow panel, visible while locked
 lv_obj_t *s_resvName = nullptr;
 lv_obj_t *s_resvTime = nullptr;
 lv_obj_t *s_fanRow = nullptr;     // hidden while the AI forecast panel shows
@@ -90,6 +92,21 @@ lv_obj_t *s_aiPanel = nullptr;    // AI mode: 20-minute forecast (fan + timer ro
 lv_obj_t *s_aiAcc = nullptr;
 lv_obj_t *s_aiVal[6] = {};
 lv_obj_t *s_pillVal[5] = {};
+
+// ▲ / ▼ pick on the 환기 card: -1 none, 0 모드, 1 풍량, 2 예약.
+enum { PICK_NONE = -1, PICK_MODE, PICK_FAN, PICK_TIMER };
+constexpr uint32_t kPickIdleMs = 30000;
+constexpr uint32_t PICK_FRAME = 0x0E8A9A;
+int s_pick = PICK_NONE;
+uint32_t s_pickKeyMs = 0;
+lv_timer_t *s_pickTimer = nullptr;
+
+// ◀ ▶ on 모드 / 풍량: ui_erv_pick (shown at once, sent only with OK).
+// Last values main.cpp gave (shown again when a pick is dropped or refused).
+std::string s_modeText, s_modeDetail;
+bool s_modeRunning = false;
+int s_fanShown = 0;
+bool s_fanShownErr = false;
 
 using ui_widgets::make_label;
 using ui_widgets::make_plain;
@@ -239,7 +256,7 @@ void build_airflow(lv_obj_t *root) {
   lv_obj_set_pos(panel, kMidX, kMidY);
   lv_obj_set_size(panel, kMidW, kMidH);
 
-  // Fan names (no VSP value on the dashboard), then the lock icon under them.
+  // Fan names (no VSP value on the dashboard).
   const char *names[2] = {tr("급기", "Supply"), tr("배기", "Exhaust")};
   const lv_coord_t pos[2][2] = {{338, 164}, {494, 260}};
   for (int i = 0; i < 2; i++) {
@@ -247,8 +264,12 @@ void build_airflow(lv_obj_t *root) {
     lv_obj_set_pos(col, pos[i][0], pos[i][1]);
     make_label(col, names[i], &ui_font_md, TXT);
   }
-  s_lock_icon = ui_icons::lock(panel, 20, c(0xE07B00));
-  lv_obj_align(s_lock_icon, LV_ALIGN_BOTTOM_MID, 0, -24);
+  constexpr lv_coord_t kLock = 26;
+  s_lock_icon = ui_icons::lock(root, kLock, c(0xC2410C));
+  // Bottom left corner of the panel, 2 mm (15 px, 5.0" 800x480) from both edges.
+  // The drawn lock is 5 px in from the left of its box and 4 px up from the bottom.
+  constexpr lv_coord_t kLockGap = 15;
+  lv_obj_set_pos(s_lock_icon, kMidX + kLockGap - 5, kMidY + kMidH - kLockGap - kLock + 4);
   lv_obj_set_style_opa(s_lock_icon, LV_OPA_TRANSP, 0);  // set_lock()
 }
 
@@ -447,7 +468,105 @@ void set_pill(int idx, const char *text) {
   if (s_pillVal[idx]) lv_label_set_text(s_pillVal[idx], text);
 }
 
+bool ai_shown() { return s_aiPanel && !lv_obj_has_flag(s_aiPanel, LV_OBJ_FLAG_HIDDEN); }
+
+void draw_mode(const char *mode_text, bool running, const char *detail);
+void draw_fan(int level, bool err);
+
+void frame(lv_obj_t *o, bool on) {
+  if (!o) return;
+  lv_obj_set_style_outline_width(o, on ? 3 : 0, 0);
+  lv_obj_set_style_outline_color(o, c(PICK_FRAME), 0);
+  lv_obj_set_style_outline_opa(o, LV_OPA_COVER, 0);
+  lv_obj_set_style_outline_pad(o, 2, 0);
+}
+
+void show_real() {
+  draw_mode(s_modeText.c_str(), s_modeRunning, s_modeDetail.c_str());
+  draw_fan(s_fanShown, s_fanShownErr);
+}
+
+void send_pending() {
+  ui_erv_pick::send();
+  show_real();  // main.cpp's values change by themselves once the ERV reports
+}
+
+void drop_pending() {
+  ui_erv_pick::cancel();
+  show_real();
+}
+
+void set_pick(int p) {  // moving the frame keeps what was picked: OK sends it all
+  s_pick = p;
+  frame(s_btnMode, p == PICK_MODE);
+  frame(s_fanRow, p == PICK_FAN);
+  frame(s_resvRow, p == PICK_TIMER);
+}
+
+void step_mode(int dir) {
+  draw_mode(ui_erv_pick::mode_name(ui_erv_pick::step_mode(dir)), true, "");
+}
+
+void step_fan(int dir) {
+  const int v = ui_erv_pick::step_fan(dir);
+  if (v > 0) draw_fan(v, false);  // -1: 자동 / AI / 양압·음압 pick the fan
+}
+
+void pick_tick(lv_timer_t *) {
+  // 30 s without a key: what was not sent with OK is dropped, like Back
+  if (s_pick != PICK_NONE && lv_tick_elaps(s_pickKeyMs) >= kPickIdleMs) {
+    drop_pending();
+    set_pick(PICK_NONE);
+  }
+}
+
+void on_root_delete(lv_event_t *) {
+  if (s_pickTimer) lv_timer_del(s_pickTimer);
+  s_pickTimer = nullptr;
+  s_pick = PICK_NONE;
+  ui_erv_pick::cancel();
+}
+
 } // namespace
+
+KeyResult handle_key(touch::Button b) {
+  using touch::Button;
+  s_pickKeyMs = lv_tick_get();
+  if (ai_shown() && s_pick > PICK_MODE) set_pick(PICK_MODE);  // AI: fan / timer rows hidden
+  const int last = ai_shown() ? PICK_MODE : PICK_TIMER;
+  switch (b) {
+    case Button::Up:
+      set_pick(s_pick == PICK_NONE ? PICK_MODE : (s_pick > PICK_MODE ? s_pick - 1 : PICK_MODE));
+      return KEY_USED;
+    case Button::Down:
+      set_pick(s_pick == PICK_NONE ? last : (s_pick < last ? s_pick + 1 : last));
+      return KEY_USED;
+    case Button::Left:
+    case Button::Right: {
+      const int dir = b == Button::Right ? +1 : -1;
+      if (s_pick == PICK_NONE) return KEY_NOT_USED;  // change the dashboard
+      if (s_pick == PICK_MODE) step_mode(dir);
+      else if (s_pick == PICK_FAN) step_fan(dir);
+      return KEY_USED;  // 예약: nothing (Back drops the frame first)
+    }
+    case Button::Ok:
+      if (s_pick == PICK_NONE) return KEY_NOT_USED;  // OK: main dashboard, as before
+      if (s_pick == PICK_TIMER) {
+        drop_pending();  // only OK on 모드 / 풍량 sends
+        set_pick(PICK_NONE);
+        return KEY_OPEN_TIMER;
+      }
+      if (ui_erv_pick::has_pending()) send_pending();  // 모드 / 풍량: send now
+      return KEY_USED;
+    case Button::Back:
+      if (s_pick == PICK_NONE) return KEY_NOT_USED;
+      drop_pending();  // not sent yet: cancelled
+      set_pick(PICK_NONE);
+      return KEY_USED;
+    default:
+      return KEY_NOT_USED;
+  }
+}
 
 lv_obj_t *create(lv_obj_t *parent) {
   lv_obj_t *root = make_plain(parent);
@@ -464,6 +583,11 @@ lv_obj_t *create(lv_obj_t *parent) {
   build_control_card(root);
   build_aqi(root);
   build_pills(root);
+
+  s_pick = PICK_NONE;
+  if (s_pickTimer) lv_timer_del(s_pickTimer);
+  s_pickTimer = lv_timer_create(pick_tick, 100, nullptr);
+  lv_obj_add_event_cb(root, on_root_delete, LV_EVENT_DELETE, nullptr);
   return root;
 }
 
@@ -538,7 +662,9 @@ void set_indoor(float temp_c, int humidity_pct) {
   recenter_readout();
 }
 
-void set_mode(const char *mode_text, bool running, const char *detail) {
+namespace {
+
+void draw_mode(const char *mode_text, bool running, const char *detail) {
   if (!s_btnModeText) return;
   lv_label_set_text(s_btnModeText, mode_text);
   const bool two = detail && detail[0];
@@ -553,7 +679,7 @@ void set_mode(const char *mode_text, bool running, const char *detail) {
   style_mode_button(s_btnMode, running);
 }
 
-void set_fan(int level, bool err) {
+void draw_fan(int level, bool err) {
   if (!s_fanLevel) return;
   if (level < 0 || level > 3) level = 0;
   s_fanLevel_ = level;
@@ -566,6 +692,8 @@ void set_fan(int level, bool err) {
   lv_obj_set_style_text_color(s_fanLevel, c(err ? ALERT : TXT), 0);
 }
 
+} // namespace
+
 void set_fan_vsp(int supply_units, int exhaust_units) {
   s_fanVsp[0] = supply_units;
   s_fanVsp[1] = exhaust_units;
@@ -575,9 +703,9 @@ void set_fan_vsp(int supply_units, int exhaust_units) {
 void set_reservation(int type, int minutes) {
   if (!s_resvName || !s_resvTime) return;
   char buf[24];
-  if (type == 1 || type == 2) {
+  if (type >= 1 && type <= 3) {  // 가동 / 정지 예약, 취침 모드: time left
     lv_label_set_text(s_resvName, ui_format::timer_name(type));
-    snprintf(buf, sizeof(buf), "%02d:%02d", minutes / 60, minutes % 60);
+    snprintf(buf, sizeof(buf), "%d:%02d", minutes / 60, minutes % 60);
     lv_label_set_text(s_resvTime, buf);
   } else {
     lv_label_set_text(s_resvName, tr("예약 없음", "No timer"));
@@ -644,6 +772,20 @@ void set_ai_forecast(bool show, const bool valid[6], const float value[6], int a
       lv_label_set_text(s_aiAcc, tr("준비 중", "Preparing"));
     }
   }
+}
+
+// main.cpp's values; while a ◀ ▶ pick waits to be sent, that one stays shown.
+void set_mode(const char *mode_text, bool running, const char *detail) {
+  s_modeText = mode_text ? mode_text : "";
+  s_modeDetail = detail ? detail : "";
+  s_modeRunning = running;
+  if (ui_erv_pick::pending_mode() < 0) draw_mode(mode_text, running, detail);
+}
+
+void set_fan(int level, bool err) {
+  s_fanShown = level;
+  s_fanShownErr = err;
+  if (ui_erv_pick::pending_fan() < 0) draw_fan(level, err);
 }
 
 } // namespace ui_main_screen_v3

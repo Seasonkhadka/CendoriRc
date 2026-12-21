@@ -67,8 +67,10 @@ bool wr(uint8_t reg, uint8_t val) {
 uint8_t level(Col c) {
   const bool ai = s_want == 2;
   const uint32_t rgb = ai ? PWR_LED_RGB_AI : PWR_LED_RGB;
-  //const uint32_t comp = c == R ? (rgb >> 16) & 0xFF : c == G ? (rgb >> 8) & 0xFF : c == B ? rgb & 0xFF : ai ? 0 : 0xFF;
-  const uint32_t comp = c == R ? (rgb >> 16) & 0xFF : c == G ? (rgb >> 8) & 0xFF : c == B ? rgb & 0xFF : 0;
+  // White LED9: on in normal mode at its own (lower) level, off in AI mode so the
+  // yellow is not washed out (as before 2026-12-16).
+  const uint32_t comp = c == R ? (rgb >> 16) & 0xFF : c == G ? (rgb >> 8) & 0xFF : c == B ? rgb & 0xFF
+                                                                                        : ai ? 0 : PWR_LED_WHITE;
   return (uint8_t)((uint32_t)PWR_LED_LEVEL * comp / 255);
 }
 

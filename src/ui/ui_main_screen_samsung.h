@@ -10,12 +10,13 @@
  * object is kept but hidden (AI integration comes later).
  *
  * Keys (only while this dashboard is shown):
- *   ▲ ▼     focus 냉난방 <-> 환기         (editing: change value)
- *   OK       edit the focused block        (editing: save / send)
- *   OK 2 s   focused device ON / OFF
- *   ◀ ▶     editing: field (AC: set temp -> mode -> fan; 환기: mode -> fan)
- *            not editing: other dashboard
- *   Back     editing: cancel
+ *   ▲ ▼     frame 냉난방 / 환기 (none at first; link off: 환기 only)
+ *            editing: field (AC: set temp -> mode -> fan; 환기: mode -> fan)
+ *   ◀ ▶     editing: change value (fan 약 / 중 / 강 does not wrap)
+ *            framed, not editing: nothing; no frame: other dashboard
+ *   OK       edit the framed block         (editing: save / send)
+ *   OK 2 s   framed device ON / OFF (no frame: OK = main dashboard, as elsewhere)
+ *   Back     editing: cancel; framed: drop the frame
  *   Popups (통신 끊김 / 에어컨 에러): OK closes, the top-bar warning stays.
  */
 #pragma once

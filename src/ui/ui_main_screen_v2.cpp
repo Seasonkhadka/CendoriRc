@@ -294,11 +294,20 @@ lv_obj_t *build_fan_diagram(lv_obj_t *parent) {
   s_fan_level_labels[1] = make_label(labels, tr("중", "Mid"), &ui_font_xs, TEXT_SECONDARY);
   s_fan_level_labels[0] = make_label(labels, tr("약", "Low"), &ui_font_xs, TEXT_SECONDARY);
 
-  build_zone_stack(meterRow, 0, tr("급기", "Supply"), meterH);
-  build_zone_stack(meterRow, 1, tr("배기", "Exhaust"), meterH);
+  // The lock's parent is only as wide as the two fans: centred over the whole
+  // meter row it would sit too far left, by half the 강 / 중 / 약 column.
+  lv_obj_t *fans = make_plain(meterRow);
+  lv_obj_set_size(fans, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+  lv_obj_set_flex_flow(fans, LV_FLEX_FLOW_COLUMN);
+  lv_obj_set_flex_align(fans, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+  lv_obj_set_style_pad_row(fans, 4, 0);
+  lv_obj_t *stacks = make_row(fans, LV_SIZE_CONTENT, LV_SIZE_CONTENT, 8);
+  lv_obj_set_flex_align(stacks, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
+  build_zone_stack(stacks, 0, tr("급기", "Supply"), meterH);
+  build_zone_stack(stacks, 1, tr("배기", "Exhaust"), meterH);
   style_fan_meter();
 
-  s_lock_icon = ui_icons::lock(row, 16, c(WARN));
+  s_lock_icon = ui_icons::lock(fans, 22, c(WARN));
   lv_obj_set_style_opa(s_lock_icon, LV_OPA_TRANSP, 0);  // set_lock()
   return row;
 }

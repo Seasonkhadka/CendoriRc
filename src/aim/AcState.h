@@ -17,7 +17,7 @@ enum Reg : uint8_t {
   R_TYPE = 1,        // 04 R   unit type
   R_POWER = 2,       // 03/06  0 off, 1 on
   R_MODE = 3,        // 03/06  Mode
-  R_FAN = 4,         // 03/06  0 auto, 1 breeze, 2 low, 3 high
+  R_FAN = 4,         // 03/06  0 auto, 1 low 약, 2 mid 중, 3 high 강 (AIM manual; user 2026-12-17)
   R_SWING = 5,       // 03/06
   R_SET = 6,         // 03/06  set temp x10
   R_ROOM = 7,        // 04 R   room temp x10, signed

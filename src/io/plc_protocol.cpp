@@ -10,6 +10,7 @@
 #include "plc_link.h"
 #include "rc/PlcService.h"
 #include "rc/RcController.h"
+#include "dev/dev_timing.h"
 
 namespace plc_protocol {
 
@@ -190,6 +191,9 @@ void replyTo(uint8_t header, float burstDurationMs, int64_t burstEndUs) {
   uint8_t out[6];
   if (!onPlcReplyDue(header, out)) return;
   bool ok = plc_link::sendBytes(out, sizeof(out));
+#if RC_DEV_TOOLS
+  if (ok) dev_timing::sent(out);  // "[DEV] ctrl B5 sent: key +.. ms" (dev/dev_timing.h)
+#endif
   if (kLogFrames) {
     printf("[PLC] reply to %02X delay=%ums (burst=%.2fms)\n", header, (unsigned)kReplyDelayMs,
            burstDurationMs);

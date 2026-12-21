@@ -43,6 +43,7 @@
 #define RC_RESERVE_TX_UNIT_MIN			60		// B5 Data4 / E5 Data3 예약시간 1 = 이 분 (프로토콜 문서: 시간단위). 10 이면 10분 단위
 #define RC_RESERVE_TX_MAX				(RC_RESERVE_MAX_MIN / RC_RESERVE_TX_UNIT_MIN)
 #define RC_SLEEP_FAN					1		// 취침모드는 항상 약풍
+#define RC_SLEEP_MIN					480		// 취침모드 기본 8시간: 끝나면 취침 해제 (사용자 2026-12-18)
 
 // ---- 자동 모드 ----
 // RC 가 CO2 / 미세먼지로 풍량, 전열 /청정 결정 (구 RC Table 4, RcAuto) 하고

@@ -17,7 +17,9 @@
  *   ailog N        마지막 N 개만
  *   ailog info     저장 개수 / 용량
  *   ailog clear    전체 삭제
- *   aim off / aim auto   삼성 연동 끄기 / 자동 (PLC health 시험용, 부팅하면 AUTO)
+ * 마지막 칸 "ac" = 에어컨 상태: none (연동 안 됨) / off / auto / cool / dry / fan / heat,
+ * 빈칸 = 이 칸이 생기기 전 (2026-12-17) 의 기록.
+ * 시험 명령 (shot, aim off / aim auto, bl ...) 은 개발용 빌드에만 있다: dev/dev_tools.h
  */
 namespace ai_log {
 

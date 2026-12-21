@@ -15,6 +15,8 @@ bool s_on = false;
 // Low on purpose: PLC-derived +5V cannot feed a full MP3302 load.
 // 50% ramps bright then blanks the panel (rail sag). Keep this modest.
 uint8_t s_brightnessPercent = BL_LEVEL_PCT;
+constexpr uint32_t kDefaultFreqHz = 1000;  // was 200 Hz (user, 2026-12-17)
+uint32_t s_freqHz = kDefaultFreqHz;
 
 constexpr uint32_t kRampMs = 1200; // spreads power-up inrush out
 bool s_ramping = false;
@@ -42,9 +44,10 @@ void init(uint8_t pin, uint8_t ledc_channel) {
   timer_cfg.speed_mode = kSpeedMode;
   timer_cfg.duty_resolution = kDutyRes;
   timer_cfg.timer_num = s_timer;
-  timer_cfg.freq_hz = 200;
+  timer_cfg.freq_hz = kDefaultFreqHz;
   timer_cfg.clk_cfg = LEDC_AUTO_CLK;
   ledc_timer_config(&timer_cfg);
+  s_freqHz = kDefaultFreqHz;
 
   ledc_channel_config_t ch_cfg = {};
   ch_cfg.gpio_num = pin;
@@ -104,5 +107,25 @@ void setBrightness(uint8_t percent) {
   s_brightnessPercent = percent > 100 ? 100 : percent;
   if (s_on && !s_ramping) writeDuty(dutyForBrightness());
 }
+
+uint8_t brightness() { return s_brightnessPercent; }
+
+uint8_t currentDuty() { return s_on ? dutyForBrightness() : 0; }
+
+bool setFreq(uint32_t hz) {
+  if (hz < 50 || hz > 25000) return false;
+  ledc_timer_config_t timer_cfg = {};
+  timer_cfg.speed_mode = kSpeedMode;
+  timer_cfg.duty_resolution = kDutyRes;
+  timer_cfg.timer_num = s_timer;
+  timer_cfg.freq_hz = hz;
+  timer_cfg.clk_cfg = LEDC_AUTO_CLK;
+  if (ledc_timer_config(&timer_cfg) != ESP_OK) return false;
+  s_freqHz = hz;
+  if (s_on && !s_ramping) writeDuty(dutyForBrightness());
+  return true;
+}
+
+uint32_t freqHz() { return s_freqHz; }
 
 } // namespace backlight

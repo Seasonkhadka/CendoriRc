@@ -75,7 +75,7 @@ void AimClient::start(uint32_t now) {
   m_pollIdx = -1;
   m_retry.kind = Request::None;
   m_hold = false;
-  m_wDirty = m_verifyMask = 0;
+  m_wDirty = m_verifyMask = m_waitMask = m_offHold = 0;
   m_testIdx = -1;
 }
 
@@ -83,7 +83,7 @@ void AimClient::stop() {
   if (m_state.link != Link::Off) m_events |= EV_LINK;
   m_state.link = Link::Off;
   m_state.pendingMask = 0;
-  m_wDirty = m_verifyMask = 0;
+  m_wDirty = m_verifyMask = m_waitMask = m_offHold = 0;
   m_retry.kind = Request::None;
   m_pollIdx = -1;
   if (m_testIdx >= 0) m_events |= EV_TEST_DONE;
@@ -127,10 +127,52 @@ bool AimClient::next(Request &req, uint32_t now) {
     return true;
   }
   if (m_state.controllable()) {
+    // Ignored so far (mode / fan): sent again after the gap. While the AC is
+    // off the mode waits and goes as soon as the AC is on; the fan is sent
+    // again while off too (user 2026-12-17: it only sets the value, the AC
+    // stays off, and an off AC may just be slow to take it).
+    for (uint8_t r = 0; r < REG_COUNT; r++) {
+      const uint32_t b = bit(r);
+      if (!(m_waitMask & b)) continue;
+      if (!(m_state.pendingMask & b)) {
+        m_waitMask &= ~b;
+        m_offHold &= ~b;
+        continue;
+      }
+      if (!mayResend(r)) {
+        giveUp(r);
+        continue;
+      }
+      if (!m_state.power() && r != R_FAN) {
+        m_offHold |= b;
+        continue;
+      }
+      const uint32_t gap = r == R_MODE && m_changeover ? AIM_CHANGEOVER_GAP_MS : AIM_RESEND_GAP_MS;
+      if (!(m_offHold & b) && !due(now, m_sentAt[r] + gap)) continue;
+      m_waitMask &= ~b;
+      m_offHold &= ~b;
+      m_wDirty |= b;
+      m_wVal[r] = m_state.want[r];
+      m_wAt[r] = now - AIM_WRITE_DEBOUNCE_MS;
+    }
     for (Reg r : kWriteOrder) {
       if (!(m_wDirty & bit(r)) || now - m_wAt[r] < AIM_WRITE_DEBOUNCE_MS) continue;
+      // Fan / set temp wait while a mode change is applying (cool <-> heat takes
+      // minutes and the AC ignores them meanwhile); they go once the mode is in,
+      // or AIM_HOLD_MAX_MS after the mode was asked if the AC has not taken it.
+      if ((r == R_FAN || r == R_SET) && (m_state.pendingMask & bit(R_MODE)) &&
+          now - m_modeAskedAt < AIM_HOLD_MAX_MS)
+        continue;
+      // Fan while the AC heats: one send, no retries (warm start / defrost holds
+      // the fan). Decided now, from the AC's real mode and power, not from what
+      // was asked for. An AC that is off in heat mode is not heating: usual sends
+      // (user 2026-12-17; the AC can be slow to take it right after a heat run).
+      if (r == R_FAN && m_sends[r] == 0)
+        m_sendsMax[r] = m_state.reg[R_MODE] == (uint16_t)Mode::Heat && m_state.reg[R_POWER] ? 1 : AIM_SENDS;
       m_wDirty &= ~bit(r);
       m_verifyMask &= ~bit(r);
+      m_waitMask &= ~bit(r);
+      m_offHold &= ~bit(r);
       req.kind = Request::Write;
       req.index = r;
       req.tries = 0;
@@ -179,10 +221,34 @@ void AimClient::dropControl() {
     m_events |= EV_APPLY_FAILED;
   }
   m_state.pendingMask = 0;
-  m_wDirty = m_verifyMask = 0;
+  m_wDirty = m_verifyMask = m_waitMask = m_offHold = 0;
+}
+
+void AimClient::applied(uint8_t r, uint32_t now) {
+  const uint32_t b = bit(r);
+  m_state.pendingMask &= ~b;
+  m_verifyMask &= ~b;
+  m_waitMask &= ~b;
+  m_offHold &= ~b;
+  if (r == R_POWER) m_state.powerSinceMs = now;
+  m_events |= EV_APPLIED;
+}
+
+void AimClient::giveUp(uint8_t r) {
+  const uint32_t b = bit(r);
+  m_state.pendingMask &= ~b;
+  m_verifyMask &= ~b;
+  m_waitMask &= ~b;
+  m_offHold &= ~b;
+  m_state.failedMask |= b;
+  if (r == R_MODE && m_changeover) m_state.refusedMask |= b;
+  m_events |= EV_APPLY_FAILED;
 }
 
 void AimClient::storeReg(uint8_t r, uint16_t v, uint32_t now) {
+  // The AC has the pending value (read-back or poll cycle): applied. Not while
+  // a newer value is queued - that one gets its own read-back.
+  if ((m_state.pendingMask & bit(r)) && !(m_wDirty & bit(r)) && v == m_state.want[r]) applied(r, now);
   const bool known = (m_state.validMask & bit(r)) != 0;
   if (known && m_state.reg[r] == v) return;
   if (r == R_POWER && known) m_state.powerSinceMs = now;  // also changed by the handheld remote
@@ -304,39 +370,30 @@ void AimClient::complete(const Request &req, const uint8_t *rx, size_t rxLen, ui
         m_state.pendingMask &= ~bit(r);
         m_events |= EV_APPLIED;
       } else if (!(m_wDirty & bit(r))) {  // a newer value is queued: it gets its own read-back
-        m_verifyMask |= bit(r);
-        m_vDue[r] = now + AIM_VERIFY_DELAY_MS;
-        m_vTries[r] = 0;
         if (m_sends[r] < 255) m_sends[r]++;  // stays 255 after that (log only)
-        if (r == R_MODE) m_sentAt = now;
+        m_sentAt[r] = now;
+        if (m_sends[r] > 1) {
+          m_waitMask |= bit(r);  // a resend: no read-backs, the poll cycle shows it taken
+        } else {
+          m_verifyMask |= bit(r);
+          m_vDue[r] = now + AIM_VERIFY_DELAY_MS;
+          m_vTries[r] = 0;
+        }
       }
       return;
     }
     case Request::Verify: {
       const uint8_t r = req.index;
-      storeReg(r, vals[0], now);
-      if (!(m_state.pendingMask & bit(r))) {
-        m_verifyMask &= ~bit(r);
-      } else if (vals[0] == m_state.want[r]) {
-        m_state.pendingMask &= ~bit(r);
-        m_verifyMask &= ~bit(r);
-        if (r == R_POWER) m_state.powerSinceMs = now;
-        m_events |= EV_APPLIED;
-      } else if (r == R_MODE && m_changeover ? now - m_sentAt < AIM_CHANGEOVER_GAP_MS - AIM_VERIFY_DELAY_MS / 2
-                                             : ++m_vTries[r] < (mayResend(r) || m_sends[r] > 1 ? AIM_RESEND_TRIES
-                                                                                               : AIM_VERIFY_TRIES)) {
+      storeReg(r, vals[0], now);  // applied there when it matches
+      if (!(m_state.pendingMask & bit(r)) || (m_wDirty & bit(r))) {
+        m_verifyMask &= ~bit(r);  // applied, or a newer value is queued (own read-back)
+      } else if (++m_vTries[r] < AIM_VERIFY_TRIES) {
         m_vDue[r] = now + AIM_VERIFY_DELAY_MS;
-      } else if (mayResend(r)) {
+      } else if (mayResend(r)) {  // ignored for now: sent again after the gap, or when the AC is on
         m_verifyMask &= ~bit(r);
-        m_wDirty |= bit(r);
-        m_wVal[r] = m_state.want[r];
-        m_wAt[r] = now - AIM_WRITE_DEBOUNCE_MS;
+        m_waitMask |= bit(r);
       } else {
-        m_state.pendingMask &= ~bit(r);
-        m_verifyMask &= ~bit(r);
-        m_state.failedMask |= bit(r);
-        if (r == R_MODE && m_changeover) m_state.refusedMask |= bit(r);
-        m_events |= EV_APPLY_FAILED;
+        giveUp(r);
       }
       return;
     }
@@ -364,6 +421,8 @@ Result AimClient::queueWrite(Reg r, uint16_t value, uint32_t now) {
   if (!writeOnly(r)) {
     const uint16_t eff = (m_wDirty & b) ? m_wVal[r] : m_state.shown(r);
     if (value == eff) return Result::Unchanged;
+    m_waitMask &= ~b;  // a new choice starts over
+    m_offHold &= ~b;
     if ((m_wDirty & b) && !(m_verifyMask & b) && value == m_state.reg[r]) {
       m_wDirty &= ~b;  // back to what the AC has before it was sent
       m_state.pendingMask &= ~b;
@@ -379,9 +438,8 @@ Result AimClient::queueWrite(Reg r, uint16_t value, uint32_t now) {
       const uint16_t from = m_state.reg[R_MODE], c = (uint16_t)Mode::Cool, h = (uint16_t)Mode::Heat;
       m_changeover = (from == c && value == h) || (from == h && value == c);
       m_sendsMax[r] = m_changeover ? AIM_CHANGEOVER_SENDS : AIM_MODE_SENDS;
-    } else if (r == R_FAN && m_state.mode() == Mode::Heat) {
-      m_sendsMax[r] = 1;  // heating holds the fan: show the AC's fan, no loop
-    }
+      m_modeAskedAt = now;
+    }  // fan: its send limit is set when it is sent (next()), from the AC's mode then
   }
   m_wDirty |= b;
   m_wVal[r] = value;

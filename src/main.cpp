@@ -24,6 +24,9 @@
 #include "freertos/task.h"
 
 #include "aim/AcController.h"
+#include "dev/screen_shot.h"
+#include "dev/dev_timing.h"
+#include "dev/vec_bench.h"
 #include "rc/RcCaps.h"
 #include "sched/WeeklyScheduler.h"
 #include "io/backlight.h"
@@ -104,7 +107,8 @@ static void disp_flush_cb(lv_disp_drv_t *drv, const lv_area_t *area, lv_color_t 
 /* --- Screens + button dispatch ------------------------------------------
  * Physical keys come from the touch IC as touch::Button. We do not read
  * GPIOs here. touch::poll() in loop() calls onButtonPress() once when a
- * key goes down (the "press edge").
+ * key goes down (the "press edge"); the touch task keeps presses made while
+ * the loop was busy (slide, redraw) until then.
  *
  *   Back    Ok    Right   Down
  *   Up      Left  Setting Power
@@ -116,8 +120,14 @@ static lv_obj_t *s_dashB = nullptr;      // trend chart
 static lv_obj_t *s_dashC = nullptr;      // light glass design
 static lv_obj_t *s_dashS = nullptr;      // dash A / B with the AC connected (PPTX 261109): right side split
 static lv_obj_t *s_settingsScreen = nullptr;
-static int s_dashIndex = 0;              // 0 = dash A, 1 = dash B, 2 = dash C
+static int s_dashIndex = 0;              // 0 = dash A, 1 = dash B, 2 = dash C, 3 = dash 4 (AC + ERV)
+// Dash 4 (AC + ERV split screen even without the AC) is for development only.
+// Product: 3 dashboards; with the AC connected, A and B show the split screen.
+#if RC_DEV_TOOLS
+constexpr int kDashCount = 4;
+#else
 constexpr int kDashCount = 3;
+#endif
 
 static bool samsungActive();
 
@@ -146,10 +156,18 @@ static void showDashboard(int slideDir = 0) {
   ui_main_screen_samsung::show_own_aqi(!bOnAc);
   ui_main_screen_v2::dock_trend_card(bOnAc ? ui_main_screen_samsung::mid_row() : nullptr,
                                      ui_main_screen_samsung::left_card_width());
-  lv_obj_t *const dash[kDashCount] = {ac ? s_dashS : s_dashA, ac ? s_dashS : s_dashB, s_dashC};
+  // Dash 4: the AC + ERV split screen, reached with ▶ even without the AC.
+  lv_obj_t *const dash[4] = {ac ? s_dashS : s_dashA, ac ? s_dashS : s_dashB, s_dashC, s_dashS};  // [3]: dev only
   lv_obj_t *const next = dash[s_dashIndex];
-  if (slideDir && backlight::isOn()) screen_slide::load(next, slideDir, plc_protocol::poll);
-  else if (lv_scr_act() != next) lv_scr_load(next);
+  if (slideDir && backlight::isOn()) {
+    screen_slide::load(next, slideDir, plc_protocol::poll);
+    // 밀림 방지: ◀ ▶ tapped while the screen moved are dropped, so one press
+    // moves one screen however fast the keys are tapped. Other keys still count.
+    touch::discard(touch::Button::Left);
+    touch::discard(touch::Button::Right);
+  } else if (lv_scr_act() != next) {
+    lv_scr_load(next);
+  }
 }
 
 static bool settingsIsOpen() {
@@ -186,7 +204,7 @@ static int homeDashboard() {
 }
 
 // Short "메인 화면으로 설정" note on top of the screen.
-static void showToast(const char *text) {
+static void showToast(const char *text, uint32_t ms = 1500) {
   static lv_obj_t *s_toast = nullptr;
   if (s_toast) lv_obj_del(s_toast);
   s_toast = lv_obj_create(lv_layer_top());
@@ -208,7 +226,7 @@ static void showToast(const char *text) {
         if (s_toast) lv_obj_del(s_toast);
         s_toast = nullptr;
       },
-      1500, nullptr);
+      ms, nullptr);
   lv_timer_set_repeat_count(t, 1);
 }
 
@@ -387,6 +405,9 @@ static void aiTick() {
   in.clock = sensors::hasRtc() && sensors::getYear() >= 2024;
   in.hour = in.clock ? sensors::getHour24() : 0;
   in.minute = in.clock ? sensors::getMinute() : 0;
+  in.year = in.clock ? sensors::getYear() : 0;
+  in.month = in.clock ? sensors::getMonth() : 0;
+  in.day = in.clock ? sensors::getDay() : 0;
   ai_predict::sample(in);
   {
     // prediction log: the forecast made kHorizonMin ago vs now (rc/AiLog)
@@ -511,7 +532,10 @@ static void uiRefresh(const RcDto &rc) {
   ui_main_screen_v3::set_lock(rc.ahuLock);
   ui_main_screen_v3::set_heater(rc.heater, rc.heaterRunning);
  
-//  power_led::setOn(rc.isRunning(), rc.uiMode() == RC::UI_AI);  // 전원 키 LED 사용 안 함: 항상 꺼짐
+#if RC_DEV_TOOLS
+  // 개발용만: 전원 키 LED (운전 중 빨강, AI 노랑, 흰색 LED9 함께). 제품은 항상 꺼짐.
+  power_led::setOn(rc.isRunning(), rc.uiMode() == RC::UI_AI);
+#endif
 
   // Fire alarm (E5 function bit): alarm popup over the current screen, screen woken up.
   {
@@ -568,10 +592,11 @@ static void uiRefresh(const RcDto &rc) {
   const int fanLevel = rc.isRunning() ? vol : 0;
   ui_main_screen_v3::set_fan(fanLevel, rc.errCode & (PLC::SUPPLY_FAN_ERR | PLC::EXHAUST_FAN_ERR));
   {
-    const int type = rc.mode == RC::START_RESERVE ? 1 : rc.mode == RC::STOP_RESERVE ? 2 : 0;
+    // 1 start / 2 stop timer, 3 sleep mode (8 h countdown, RC_SLEEP_MIN)
+    const int type = rc.mode == RC::START_RESERVE ? 1 : rc.mode == RC::STOP_RESERVE ? 2 : rc.night ? 3 : 0;
     // minutes left, counting down; the picked value until the RC countdown is armed
-    const int left = RcController::instance().reserveLeftMin();
-    const int min = type == 0 ? 0 : left >= 0 ? left : type == 1 ? rc.startMin : rc.stopMin;
+    const int left = type == 3 ? RcController::instance().sleepLeftMin() : RcController::instance().reserveLeftMin();
+    const int min = type == 0 ? 0 : left >= 0 ? left : type == 1 ? rc.startMin : type == 2 ? rc.stopMin : RC_SLEEP_MIN;
     ui_main_screen::set_reservation(type, min);  // A / B: hidden while no timer is set
     ui_main_screen_v2::set_reservation(type, min);
     ui_main_screen_v3::set_reservation(type, min);
@@ -698,6 +723,9 @@ static void onLanguageChanged() {
 static bool s_settingPending = false;
 
 static void onButtonPress(touch::Button b) {
+#if RC_DEV_TOOLS
+  dev_timing::key();  // key -> ERV latency log
+#endif
   // Power toggles the LCD and sends the matching AHU command (any screen).
   if (b == touch::Button::Power) {
     if (millis() < 2000) return;
@@ -750,6 +778,10 @@ static void onButtonPress(touch::Button b) {
       case touch::Button::Ok:
         ui_settings_screen::handle_ok();
         if (ui_settings_screen::take_language_changed()) onLanguageChanged();
+        if (ui_settings_screen::take_go_home()) {  // 취침 set: back to the main screen
+          s_dashIndex = homeDashboard();
+          showDashboard();
+        }
         break;
       default:
         break;
@@ -760,7 +792,22 @@ static void onButtonPress(touch::Button b) {
   // Dashboard. Setting + ▲ together: fan 0 (appLoop), ▲ not used for anything else.
   if (b == touch::Button::Up && touch::isPressed(touch::Button::Setting)) return;
   // Dashboard A's AC split form uses Up / Down / OK / Back itself.
-  if (s_dashIndex <= 1 && samsungActive() && ui_main_screen_samsung::handle_key(b)) return;  // A or B with the AC
+  if (((s_dashIndex <= 1 && samsungActive()) || s_dashIndex == 3) && ui_main_screen_samsung::handle_key(b))
+    return;  // A or B with the AC, or dash 4
+  // Dashboard A (no AC): ▲ / ▼ frame 모드 / 풍량, ◀ ▶ change them.
+  if (s_dashIndex == 0 && !samsungActive() && ui_main_screen::handle_key(b)) return;
+  // Dashboard C: ▲ / ▼ pick 모드 / 풍량 / 예약; ◀ ▶ change 모드 / 풍량, OK on 예약
+  // opens 예약 설정.
+  if (s_dashIndex == 2) {
+    const auto k = ui_main_screen_v3::handle_key(b);
+    if (k == ui_main_screen_v3::KEY_USED) return;
+    if (k == ui_main_screen_v3::KEY_OPEN_TIMER) {
+      lv_scr_load(s_settingsScreen);
+      ui_settings_screen::on_show();
+      ui_settings_screen::open_timer();
+      return;
+    }
+  }
   switch (b) {
     case touch::Button::Setting:
       s_settingPending = true;  // opens on release unless ▲ joins (appLoop)
@@ -779,6 +826,88 @@ static void onButtonPress(touch::Button b) {
   }
 }
 
+#if RC_DEV_TOOLS
+// PAIR-WAIT-BEGIN
+// Development build only, on trial since 2026-12-21: ◀ + ▶ (잠금) and ▲ + ▼ (heater) are held
+// together for 3 s, but each key also acts on its own press, so the screen slid away and back.
+// On a dashboard an arrow now waits for its partner first: it acts when it is let go or after
+// kPairWaitMs, and does nothing if the partner is pressed in that time.
+static constexpr uint32_t kPairWaitMs = 150;
+static int s_waitKey = -1;  // arrow waiting for its partner, -1 = none
+static uint32_t s_waitSince = 0;
+
+static int pairOf(touch::Button b) {
+  switch (b) {
+    case touch::Button::Left: return (int)touch::Button::Right;
+    case touch::Button::Right: return (int)touch::Button::Left;
+    case touch::Button::Up: return (int)touch::Button::Down;
+    case touch::Button::Down: return (int)touch::Button::Up;
+    default: return -1;
+  }
+}
+
+static void pairWaitFlush() {
+  if (s_waitKey < 0) return;
+  const touch::Button b = (touch::Button)s_waitKey;
+  s_waitKey = -1;
+  onButtonPress(b);
+}
+
+static void onTouch(touch::Button b) {
+  // 뒤로 + ▼ (panelResyncTick): ▼ does nothing.
+  if (!settingsIsOpen()) {
+    if (b == touch::Button::Down && touch::isPressed(touch::Button::Back)) return;
+    if (b == touch::Button::Back && s_waitKey == (int)touch::Button::Down) {
+      s_waitKey = -1;
+      return;
+    }
+  }
+  const int pair = settingsIsOpen() ? -1 : pairOf(b);
+  if (pair >= 0 && s_waitKey == pair) {  // both together: only the 3 s hold counts
+    s_waitKey = -1;
+    return;
+  }
+  pairWaitFlush();  // another key: the waiting one goes first, order kept
+  // Setting + ▲ (fan 0) looks at Setting at the moment ▲ is pressed: no wait.
+  if (pair < 0 || settingsIsOpen() || (b == touch::Button::Up && touch::isPressed(touch::Button::Setting))) {
+    onButtonPress(b);
+    return;
+  }
+  s_waitKey = (int)b;
+  s_waitSince = millis();
+}
+
+static void pairWaitTick() {
+  if (s_waitKey >= 0 && (!touch::isPressed((touch::Button)s_waitKey) || millis() - s_waitSince >= kPairWaitMs))
+    pairWaitFlush();
+}
+// PAIR-WAIT-END
+
+#ifdef CONFIG_LCD_RGB_RESTART_IN_VSYNC
+#error "development build: use sdkconfig.esp32-s3-dev (panelResyncTick needs this option off)"
+#endif
+// Development build only, on trial since 2026-12-21: the picture stayed ~20 lines off for minutes
+// and then came back. The driver refills two 20-line bounce buffers in turn and counts the DMA
+// interrupts to know which one is next. With LCD_RGB_RESTART_IN_VSYNC it never clears that count, so
+// one lost interrupt leaves every later frame one buffer off until another one is lost. With the
+// option off the count is cleared every frame, and the restart asked for here still renews the DMA.
+static void panelResyncTick() {
+  static uint32_t s_since = 0;
+  static bool s_fired = false;
+  esp_lcd_rgb_panel_restart(lcd);  // done at the next vsync
+  if (settingsIsOpen() || !touch::isPressed(touch::Button::Back) || !touch::isPressed(touch::Button::Down)) {
+    s_since = 0;
+    s_fired = false;
+  } else if (s_since == 0) {
+    s_since = millis();
+  } else if (!s_fired && millis() - s_since >= 3000) {
+    s_fired = true;
+    const esp_err_t e = esp_lcd_panel_init(lcd);  // panel timing + output from the first line
+    printf("[KEY] Back+Down 3s -> panel re-sync%s\n", e == ESP_OK ? "" : " (failed)");
+  }
+}
+#endif
+
 static void appSetup() {
   // Q5 first: USB-JTAG on GPIO19 would otherwise load PLC+ and kill 5V
   // before the panel ever comes up. Then a dim backlight so a PLC-only
@@ -788,6 +917,9 @@ static void appSetup() {
   backlight::setBrightness(BL_LEVEL_PCT);
 
   printf("[power] GPIO19 LOW (Q5 off), backlight on\n");
+#if RC_DEV_TOOLS
+  printf("[DEV] DEV BUILD: test commands on (shot, aim, bl, key) - not for shipping\n");
+#endif
 
   // Shared I2C bus - started once here, not per-module (touch_buttons.cpp
   // and sensors.cpp both just assume it's already running).
@@ -843,6 +975,9 @@ static void appSetup() {
 
   if (esp_lcd_new_rgb_panel(&panel_config, &lcd) != ESP_OK) return;
   screen_slide::init(lcd);
+#if RC_DEV_TOOLS
+  screen_shot::begin(lcd);
+#endif
   if (esp_lcd_panel_reset(lcd) != ESP_OK ||
       esp_lcd_panel_init(lcd) != ESP_OK) {
     return;
@@ -850,9 +985,10 @@ static void appSetup() {
 
   lv_init();
 
-  // Partial draw buffers (40 lines each) live happily in PSRAM. PSRAM is
-  // not optional here - esp_lcd_new_rgb_panel's own full frame buffer
-  // (~750KB) requires it regardless of what these are backed by.
+  // Partial draw buffers (40 lines each) in PSRAM. Internal SRAM was tried
+  // (bench 2026-12-17): at most 0.1 s faster per dashboard, but it halved the
+  // internal RAM left for Wi-Fi (128 -> 62 KB). PSRAM is not optional here -
+  // esp_lcd_new_rgb_panel's own full frame buffer (~750KB) requires it.
   const uint32_t buf_lines = 40;
   const size_t buf_px = (size_t)800 * buf_lines;
   lv_color_t *buf1 = (lv_color_t *)heap_caps_malloc(buf_px * sizeof(lv_color_t), MALLOC_CAP_SPIRAM);
@@ -884,7 +1020,11 @@ static void appSetup() {
   }
 
   touch::init();
+#if RC_DEV_TOOLS
+  touch::onPress(onTouch);
+#else
   touch::onPress(onButtonPress);
+#endif
 
   sensors::init(PIN_CO_ADC);
 
@@ -923,6 +1063,9 @@ static void appLoop() {
   }
 
   touch::poll();
+#if RC_DEV_TOOLS
+  pairWaitTick();
+#endif
   power_led::tick();
 
   // Settings: holding an arrow on a number (ID, VSP, timer, schedule time,
@@ -1005,6 +1148,9 @@ static void appLoop() {
       }
     }
   }
+#if RC_DEV_TOOLS
+  panelResyncTick();
+#endif
   plc_protocol::poll();
   backlight::tick();
 
@@ -1013,6 +1159,7 @@ static void appLoop() {
   RcController::instance().uiTick();
   // timers switch the screen: start timer set -> dim (ERV off, countdown
   // still readable), start timer done -> full, stop timer done -> off
+  if (RcController::instance().takeSleepEnded()) showToast(tr("취침 모드가 종료되었습니다", "Sleep mode ended"), 1000);
   if (const int req = RcController::instance().takeScreenRequest()) {
     if (req == 3) backlight::setDim(true);
     else backlight::set(req == 1);
@@ -1020,6 +1167,9 @@ static void appLoop() {
   WifiController::instance().uiTick();
   acUiSync();
   weekly_scheduler::tick();
+#if RC_DEV_TOOLS
+  vec_bench::poll();
+#endif
   lv_timer_handler();
   samsungNav();
   delay(5);

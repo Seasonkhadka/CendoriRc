@@ -293,6 +293,13 @@ lv_obj_t *s_screen = nullptr;
 char s_ahuResultBuf[96] = "";
 const char *s_ahuResultMsg = nullptr;
 
+// 취침 / 취소 are one-shot. Sidebar preview and a new edit session both
+// start at 가동 예약 so cancel does not stick after OK, Back, and 설정 again.
+void reset_schedule_picks() {
+  s_data.resv_type = 0;
+  s_data.resv_min = s_rc.startMin >= RC_RESERVE_STEP_MIN ? s_rc.startMin : 60;
+}
+
 
 void show_result(bool ok) {
   snprintf(s_ahuResultBuf, sizeof(s_ahuResultBuf), "%s",
@@ -370,17 +377,22 @@ void fire_airflow() {
 }
 
 // Schedule panel send row: one-shot, leaves the panel afterwards.
+bool s_goHome = false;  // take_go_home(): 취침 set, leave settings
+
 void fire_reservation() {
+  const int type = s_data.resv_type;
   std::string cmd;
-  switch (s_data.resv_type) {
+  switch (type) {
     case 0: cmd = "start_reserve_" + std::to_string(s_data.resv_min); break;
     case 1: cmd = "stop_reserve_" + std::to_string(s_data.resv_min); break;
     case 2: cmd = "sleep"; break;
     default: cmd = "cancel"; break;
   }
   bool ok = RcController::instance().setReservationState(cmd);
+  if (ok && type == 2) s_goHome = true;  // 취침: straight back to the main screen
   s_in_panel = false;
   s_panel_row = 0;
+  if (type >= 2) reset_schedule_picks();
   show_result(ok);
 }
 
@@ -628,7 +640,7 @@ void make_step_key(lv_obj_t *parent, const char *glyph, bool active) {
 void reservation_info(char *buf, size_t n) {
   const int type = s_data.resv_type;
   if (type == 2) {
-    snprintf(buf, n, "%s", tr("취침 모드 - 약풍", "Sleep mode - Low fan"));
+    snprintf(buf, n, "%s", tr("취침 모드 - 약풍 8시간", "Sleep mode - Low fan, 8 h"));
     return;
   }
   if (type == 3) {
@@ -675,14 +687,16 @@ void build_schedule_panel(lv_obj_t *parent) {
 
   char info_buf[80];
   reservation_info(info_buf, sizeof(info_buf));
-  if (!timed) {  // 취침 / 취소: no time to set, only what it does
+  if (!timed) {  // 취침 / 취소: a button below the pills - ▼ to it, OK applies
+    const bool focus = s_panel_row == 2;
     lv_obj_t *info = make_card(parent, CARD_BG_ALT);
-    lv_obj_set_size(info, LV_PCT(100), 34);
+    lv_obj_set_size(info, LV_PCT(100), 44);
     lv_obj_set_flex_grow(info, 0);
     lv_obj_set_style_radius(info, LV_RADIUS_CIRCLE, 0);
     lv_obj_set_flex_flow(info, LV_FLEX_FLOW_ROW);
     lv_obj_set_flex_align(info, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    make_label(info, info_buf, &ui_font_xs, TEXT_SECONDARY);
+    apply_focus_frame(info, focus);
+    make_label(info, info_buf, &ui_font_sm, focus ? TEXT_PRIMARY : TEXT_SECONDARY);
     return;
   }
 
@@ -1761,6 +1775,8 @@ void ac_seed() {
   if (s_data.ac_temp < ac_temp_min(s_data.ac_mode)) s_data.ac_temp = ac_temp_min(s_data.ac_mode);
   if (s_data.ac_temp > AIM_TEMP_MAX_X10) s_data.ac_temp = AIM_TEMP_MAX_X10;
   s_data.ac_fan = a.fan() < AIM_FAN_STEPS ? a.fan() : 0;
+  if (s_data.ac_mode == (int)aim::Mode::Auto) s_data.ac_fan = 0;
+  else if (s_data.ac_fan < 1) s_data.ac_fan = 1;
   s_data.ac_swing = a.swing();
   s_data.ac_purify = a.purify();
 }
@@ -1814,8 +1830,12 @@ void build_ac_panel(lv_obj_t *parent) {
       }
       case AC_FAN: {
         lv_obj_t *r = make_choice_card(parent, h, tr("바람세기", "Fan speed"), f);
-        for (int k = 0; k < AIM_FAN_STEPS && k < 4; k++)
-          make_choice(r, tr(kFanKo[k], kFanEn[k]), k == s_data.ac_fan, 0);
+        if (s_data.ac_mode == (int)aim::Mode::Auto) {
+          make_choice(r, tr(kFanKo[0], kFanEn[0]), true, 0);
+        } else {
+          for (int k = 1; k < AIM_FAN_STEPS && k < 4; k++)
+            make_choice(r, tr(kFanKo[k], kFanEn[k]), k == s_data.ac_fan, 0);
+        }
         break;
       }
       case AC_SWING: {
@@ -1843,6 +1863,8 @@ void ac_adjust(int delta) {
     case AC_MODE:
       s_data.ac_mode = wrap(s_data.ac_mode + delta, 5);
       if (s_data.ac_temp < ac_temp_min(s_data.ac_mode)) s_data.ac_temp = ac_temp_min(s_data.ac_mode);
+      if (s_data.ac_mode == (int)aim::Mode::Auto) s_data.ac_fan = 0;
+      else if (s_data.ac_fan < 1 || s_data.ac_fan >= AIM_FAN_STEPS) s_data.ac_fan = 1;
       break;
     case AC_TEMP:
       if (s_data.ac_mode == (int)aim::Mode::Fan) break;
@@ -1850,7 +1872,10 @@ void ac_adjust(int delta) {
       if (s_data.ac_temp < ac_temp_min(s_data.ac_mode)) s_data.ac_temp = ac_temp_min(s_data.ac_mode);
       if (s_data.ac_temp > AIM_TEMP_MAX_X10) s_data.ac_temp = AIM_TEMP_MAX_X10;
       break;
-    case AC_FAN: s_data.ac_fan = wrap(s_data.ac_fan + delta, AIM_FAN_STEPS); break;
+    case AC_FAN:
+      if (s_data.ac_mode == (int)aim::Mode::Auto) s_data.ac_fan = 0;
+      else s_data.ac_fan = wrap((s_data.ac_fan >= 1 ? s_data.ac_fan - 1 : 0) + delta, AIM_FAN_STEPS - 1) + 1;
+      break;
     case AC_SWING: s_data.ac_swing = !s_data.ac_swing; break;
     case AC_PURIFY: s_data.ac_purify = !s_data.ac_purify; break;
   }
@@ -1873,7 +1898,7 @@ void ac_send() {
   if (s_data.ac_swing != o.ac_swing) chk(c.setSwing(s_data.ac_swing));
   if (s_data.ac_purify != o.ac_purify) chk(c.setPurify(s_data.ac_purify));
   if (!any) ac_msg(nullptr, TEXT_SECONDARY);
-  else if (bad) ac_msg(tr("일부 값은 적용 안 됨", "Some values not applied"), WARN);
+  else if (bad) ac_msg(tr("일부 값 적용 안 됨 · 다시 시도해 주세요", "Some values not applied · try again"), WARN);
   else ac_msg(tr("에어컨으로 전송함", "Sent to the A/C"), GOOD);
 }
 
@@ -2485,7 +2510,10 @@ void set_footer() {
     footer_add_sep();
     footer_add_icons(LV_SYMBOL_NEW_LINE, s_weekEdit >= 0 ? tr("닫기", "Close") : tr("나가기", "Exit"));
   } else if (s_in_panel && s_mode == Mode::Outer && sel() == 1) {
-    footer_add_ok(tr("예약 시작", "Start"));
+    footer_add_ok(s_data.resv_type <= 1 ? tr("예약 시작", "Start")
+                  : s_panel_row != 2    ? tr("선택", "Select")
+                  : s_data.resv_type == 2 ? tr("취침 적용", "Apply sleep")
+                                          : tr("예약 취소", "Cancel timer"));
     footer_add_sep();
     footer_add_icons(LV_SYMBOL_LEFT LV_SYMBOL_RIGHT, tr("변경", "Change"));
     footer_add_sep();
@@ -2648,6 +2676,8 @@ void on_show() {
   if (!(s_mode == Mode::Outer && sel() == 2)) refresh_content();  // Wi-Fi page keeps its own view
 }
 
+int reservation_type() { return s_data.resv_type; }
+
 void select_menu(int idx) {
   if (s_mode != Mode::Outer || s_in_panel) return;
   if (idx < 0 || idx >= s_slots || idx == s_selected) return;
@@ -2655,7 +2685,7 @@ void select_menu(int idx) {
   s_selected = idx;
   for (int i = 0; i < s_slots; i++) restyle_menu_item(i);
   update_breadcrumb();
-  build_content_for(idx);
+  build_content_for(sel());
 }
 
 void select_next() {
@@ -2739,6 +2769,9 @@ void refresh_content() {
 // the page shown. Outside a page the right side is a preview of what runs
 // now, so every redraw calls this; entering a page starts editing from it.
 void seed_live() {
+  if (s_mode == Mode::Outer && sel() == 1) {
+    reset_schedule_picks();
+  }
   if (s_mode == Mode::Outer && sel() == 0) {
     // 양압 / 음압 are 전열 / 바이패스 sub-types on this page.
     const RC::UiMode um = s_rc.uiMode();
@@ -2787,8 +2820,7 @@ void enter_panel() {
   if (s_mode == Mode::Outer && sel() == 0) s_wiz.open = false;
   if (s_mode == Mode::Outer && sel() == 1) {
     s_weekEdit = -1;
-    s_data.resv_type = 0;
-    s_data.resv_min = s_rc.startMin >= RC_RESERVE_STEP_MIN ? s_rc.startMin : 60;
+    reset_schedule_picks();
   }
   if (s_mode == Mode::Engineer && s_engSelected == 1) s_data.vsp_slot = 0;
   s_acMsg = nullptr;
@@ -2855,7 +2887,7 @@ int panel_row_count() {
   switch (sel()) {
     case 0: return airflow_row_count(); // mode [/ 전열 방식] / fan [/ re-run pressure setup]
     case 1:  // reservation: tab + timer type / time, or tab + 4 entries, or the entry editor
-      if (s_schedTab == 0) return s_data.resv_type <= 1 ? 3 : 2;
+      if (s_schedTab == 0) return 3;  // tabs / type / time (취침 / 취소: the apply button)
       return s_weekEdit >= 0 ? kWeekFields : 1 + sched::kEntries;
     case 2: return 3; // wifi: pair / scan / disconnect
     case 3: return s_acMenu ? 2 : 1; // filter: [tabs /] reset
@@ -2995,6 +3027,12 @@ void ac_changed() {
   if (acPage) refresh_content();
 }
 
+bool take_go_home() {
+  const bool go = s_goHome;
+  s_goHome = false;
+  return go;
+}
+
 bool take_language_changed() {
   const bool changed = s_langChanged;
   s_langChanged = false;
@@ -3125,6 +3163,7 @@ void handle_right() {
     return;
   }
   if (s_in_panel) panel_adjust(1);
+  else handle_ok();  // sidebar: ▶ enters the page like OK
 }
 
 void handle_ok() {
@@ -3147,7 +3186,13 @@ void handle_ok() {
       return;
     }
     if (s_mode == Mode::Outer && sel() == 1) {
-      // Timer: OK sends from any row.
+      // Timer: 가동 / 정지 예약 send from any row. 취침 / 취소 only from their
+      // button (row 2); OK on another row moves to it.
+      if (s_data.resv_type >= 2 && s_panel_row != 2) {
+        s_panel_row = 2;
+        refresh_content();
+        return;
+      }
       fire_reservation();
       return;
     }
@@ -3186,6 +3231,18 @@ void handle_ok() {
     return;
   }
   if (s_mode == Mode::Outer && sel() == SEC_AC && !AcController::instance().snapshot().dataShown()) return;
+  enter_panel();
+}
+
+void open_timer() {
+  s_wiz.open = false;
+  if (s_in_panel) leave_panel(false);
+  if (s_mode == Mode::Engineer) exit_engineer();
+  if (s_pinOpen) pin_reset();
+  for (int i = 0; i < s_slots; i++)
+    if (order()[i] == SEC_SCHED) select_menu(i);
+  if (sel() != SEC_SCHED) return;
+  s_schedTab = 0;
   enter_panel();
 }
 

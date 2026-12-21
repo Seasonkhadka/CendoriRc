@@ -29,17 +29,17 @@ void datetime(char *buf, size_t n, int year, int month, int day, int hour24, int
 }
 
 const char *timer_name(int type) {
-  return type == 1 ? tr("가동예약", "Start timer") : tr("정지예약", "Stop timer");
+  return type == 1 ? tr("가동예약", "Start timer") : type == 2 ? tr("정지예약", "Stop timer") : tr("취침 모드", "Sleep");
 }
 
 void timer_row(lv_obj_t *row, lv_obj_t *label, int type, int minutes) {
   if (!row || !label) return;
-  if (type != 1 && type != 2) {
+  if (type < 1 || type > 3) {
     lv_obj_set_style_opa(row, LV_OPA_TRANSP, 0);
     return;
   }
   char buf[32];
-  snprintf(buf, sizeof(buf), "%s %02d:%02d", timer_name(type), minutes / 60, minutes % 60);
+  snprintf(buf, sizeof(buf), "%s %d:%02d", timer_name(type), minutes / 60, minutes % 60);
   lv_label_set_text(label, buf);
   lv_obj_set_style_opa(row, LV_OPA_COVER, 0);
 }

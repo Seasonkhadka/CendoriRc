@@ -9,10 +9,18 @@
  *
  * Protocol (per datasheet + on-board verification): I2C address 0x24,
  * output-data register 0x2A, bit N = CS(N+1), 1 = touch detected.
+ *
+ * With no INT line the IC has to be read. A small task of its own reads it
+ * every 10 ms, so a short tap is caught even while the app loop is busy
+ * (screen slide, big redraw): the press is kept and poll() hands it to the
+ * callback on the next loop. Before, the loop read the keys itself and a
+ * tap that started and ended during a slide was lost.
  */
 #pragma once
 
 #include <stdint.h>
+
+#include "dev/dev_tools.h"
 
 namespace touch {
 
@@ -30,11 +38,22 @@ enum class Button : uint8_t {
 
 using Callback = void (*)(Button);
 
-void init();
-void poll(); // call every loop() iteration
+void init();  // starts the reading task (after i2c_bus::begin)
+void poll();  // call every loop() iteration: fires the callback for kept presses
 
 bool isPressed(Button b);
 // Registers a callback fired once per button on the press edge.
 void onPress(Callback cb);
+
+// Drops a kept press of this button that poll() has not handed out yet.
+// After a screen slide: ◀ ▶ tapped while the screen moved do not move it
+// again (one press = one screen, 밀림 방지).
+void discard(Button b);
+
+#if RC_DEV_TOOLS
+// Simulates pressing the buttons in `mask` (bit = static_cast<uint8_t>(Button))
+// for `holdMs` ms (development build only, driven by serial "key" command).
+void injectMask(uint8_t mask, uint32_t holdMs = 80);
+#endif
 
 } // namespace touch

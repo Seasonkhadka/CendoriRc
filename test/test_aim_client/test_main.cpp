@@ -310,6 +310,81 @@ void test_refused_cleared_by_next_change() {
   TEST_ASSERT_EQUAL((int)Mode::Dry, g_sim->reg[R_MODE]);
 }
 
+// ---- Resends: no read-backs (the poll cycle watches), held while the AC is off ----
+
+static int modeReadBacks() {
+  int n = 0;
+  for (auto &f : g_sim->frames)
+    if (f.tx[1] == 3 && f.tx[3] == R_MODE && f.tx[5] == 1) n++;
+  return n;
+}
+
+void test_resend_adds_only_the_write() {
+  startAndSettle();
+  g_sim->ignoreWrite[R_MODE] = true;
+  g_cli->setMode(Mode::Dry, Source::User, g_clock);
+  runFor(15000);  // first send and its read-backs
+  TEST_ASSERT_TRUE(modeReadBacks() >= 3);
+  g_sim->frames.clear();
+  runFor(600000);
+  TEST_ASSERT_EQUAL(0, modeReadBacks());
+  TEST_ASSERT_TRUE(modeWrites() >= 28);                      // still every ~20 s
+  TEST_ASSERT_TRUE(g_sim->frames.size() < (size_t)(600 * 2.1));  // ~2 poll frames/s + the writes
+  TEST_ASSERT_TRUE(st().applying(R_MODE));
+  // the AC takes it between two sends: seen by the poll cycle, nothing more sent
+  const int n = modeWrites();
+  g_events = 0;
+  g_sim->reg[R_MODE] = (uint16_t)Mode::Dry;
+  runFor(4000);
+  TEST_ASSERT_FALSE(st().applying(R_MODE));
+  TEST_ASSERT_TRUE(g_events & EV_APPLIED);
+  TEST_ASSERT_FALSE(st().failedMask & bit(R_MODE));
+  runFor(60000);
+  TEST_ASSERT_EQUAL(n, modeWrites());
+}
+
+void test_mode_held_while_ac_off() {
+  g_sim->reg[R_POWER] = 0;
+  startAndSettle();
+  g_sim->ignoreWrite[R_MODE] = true;                  // this unit takes no mode while off
+  g_cli->setMode(Mode::Heat, Source::User, g_clock);  // cool -> heat
+  runFor(600000);
+  TEST_ASSERT_EQUAL(1, modeWrites());  // sent once, then nothing while off
+  TEST_ASSERT_TRUE(st().applying(R_MODE));
+  TEST_ASSERT_FALSE(st().failedMask & bit(R_MODE));
+  g_sim->ignoreWrite[R_MODE] = false;
+  g_sim->reg[R_POWER] = 1;  // switched on with the handheld remote
+  runFor(8000);             // seen by the poll cycle, sent at once
+  TEST_ASSERT_EQUAL(2, modeWrites());
+  TEST_ASSERT_EQUAL((int)Mode::Heat, g_sim->reg[R_MODE]);
+  TEST_ASSERT_FALSE(st().applying(R_MODE));
+}
+
+void test_mode_held_while_off_then_rc_power_on() {
+  g_sim->reg[R_POWER] = 0;
+  startAndSettle();
+  g_sim->ignoreWrite[R_MODE] = true;
+  g_cli->setMode(Mode::Dry, Source::User, g_clock);
+  runFor(300000);
+  TEST_ASSERT_EQUAL(1, modeWrites());
+  g_sim->ignoreWrite[R_MODE] = false;
+  g_sim->frames.clear();
+  g_cli->setPower(true, Source::User, g_clock);
+  runFor(8000);
+  int iMode = -1, iPower = -1;
+  for (size_t i = 0; i < g_sim->frames.size(); i++) {
+    const SimFrame &f = g_sim->frames[i];
+    if (f.tx[1] != 6) continue;
+    if (f.tx[3] == R_MODE && iMode < 0) iMode = (int)i;
+    if (f.tx[3] == R_POWER && iPower < 0) iPower = (int)i;
+  }
+  TEST_ASSERT_TRUE(iMode >= 0 && iPower > iMode);  // the mode goes again, before power
+  TEST_ASSERT_EQUAL((int)Mode::Dry, g_sim->reg[R_MODE]);
+  TEST_ASSERT_EQUAL(1, g_sim->reg[R_POWER]);
+  TEST_ASSERT_FALSE(st().applying(R_MODE));
+  TEST_ASSERT_FALSE(st().applying(R_POWER));
+}
+
 // ---- Fan while heating: sent once, the AC's fan shown ----
 
 static int fanWrites() {
@@ -335,12 +410,119 @@ void test_fan_in_heat_sent_once_then_ac_value() {
   TEST_ASSERT_EQUAL(1, fanWrites());
 }
 
+void test_fan_in_heat_with_ac_off_resent_while_off() {
+  g_sim->reg[R_MODE] = (uint16_t)Mode::Heat;
+  g_sim->reg[R_POWER] = 0;  // off in heat mode: not heating
+  startAndSettle();         // fan 2
+  g_sim->ignoreWrite[R_FAN] = true;  // slow to take it (just after a heat run)
+  g_cli->setFan(3, Source::User, g_clock);
+  runFor(15000);  // past the read-backs: not failed (the heat rule would fail it here)
+  TEST_ASSERT_EQUAL(1, fanWrites());
+  TEST_ASSERT_TRUE(st().applying(R_FAN));
+  TEST_ASSERT_FALSE(st().failedMask & bit(R_FAN));
+  TEST_ASSERT_EQUAL(3, st().fan());
+  g_sim->ignoreWrite[R_FAN] = false;
+  runFor(15000);  // sent again after the gap while the AC stays off
+  TEST_ASSERT_EQUAL(2, fanWrites());
+  TEST_ASSERT_EQUAL(3, g_sim->reg[R_FAN]);
+  TEST_ASSERT_FALSE(st().applying(R_FAN));
+  TEST_ASSERT_EQUAL(0, g_sim->reg[R_POWER]);  // still off: only the fan value was set
+}
+
+void test_fan_resent_while_off_up_to_the_limit() {
+  g_sim->reg[R_POWER] = 0;
+  startAndSettle();  // cool, off, fan 2
+  g_sim->ignoreWrite[R_FAN] = true;  // never taken
+  g_cli->setFan(3, Source::User, g_clock);
+  runFor(120000);
+  TEST_ASSERT_EQUAL(AIM_SENDS, fanWrites());
+  TEST_ASSERT_FALSE(st().applying(R_FAN));
+  TEST_ASSERT_TRUE(st().failedMask & bit(R_FAN));
+  TEST_ASSERT_EQUAL(2, st().fan());  // the AC's real fan
+  TEST_ASSERT_EQUAL(0, g_sim->reg[R_POWER]);
+  runFor(60000);
+  TEST_ASSERT_EQUAL(AIM_SENDS, fanWrites());  // nothing more
+}
+
 void test_fan_in_cool_still_resent() {
   startAndSettle();  // cool, fan 2
   g_sim->ignoreWrite[R_FAN] = true;
   g_cli->setFan(3, Source::User, g_clock);
   runFor(30000);
   TEST_ASSERT_EQUAL(2, fanWrites());
+}
+
+// ---- Fan / set temp during a mode change: held until the mode is in ----
+
+static int tempWrites() {
+  int n = 0;
+  for (auto &f : g_sim->frames)
+    if (f.tx[1] == 6 && f.tx[3] == R_SET) n++;
+  return n;
+}
+
+void test_fan_and_temp_held_while_cool_heat_applies() {
+  startAndSettle();  // cool, fan 2
+  g_sim->ignoreWrite[R_MODE] = true;  // the outdoor unit holds the changeover
+  g_cli->setMode(Mode::Heat, Source::User, g_clock);
+  runFor(3000);
+  g_cli->setFan(3, Source::User, g_clock);
+  g_cli->setTempX10(250, Source::User, g_clock);
+  runFor(60000);  // mode still not taken: fan / temp not sent, still "applying"
+  TEST_ASSERT_EQUAL(0, fanWrites());
+  TEST_ASSERT_EQUAL(0, tempWrites());
+  TEST_ASSERT_TRUE(st().applying(R_FAN));
+  TEST_ASSERT_TRUE(st().applying(R_SET));
+  TEST_ASSERT_FALSE(st().failedMask & (bit(R_FAN) | bit(R_SET)));
+  g_sim->ignoreWrite[R_MODE] = false;  // the AC takes heat on the next resend
+  runFor(60000);
+  TEST_ASSERT_EQUAL((int)Mode::Heat, g_sim->reg[R_MODE]);
+  TEST_ASSERT_EQUAL(1, fanWrites());  // now in heat: one send
+  TEST_ASSERT_EQUAL(1, tempWrites());
+  TEST_ASSERT_EQUAL(3, g_sim->reg[R_FAN]);
+  TEST_ASSERT_EQUAL(250, g_sim->reg[R_SET]);
+  TEST_ASSERT_FALSE(st().applying(R_FAN));
+  TEST_ASSERT_FALSE(st().applying(R_SET));
+}
+
+void test_fan_held_during_heat_cool_then_resent_in_cool() {
+  g_sim->reg[R_MODE] = (uint16_t)Mode::Heat;
+  startAndSettle();
+  g_sim->ignoreWrite[R_MODE] = true;
+  g_cli->setMode(Mode::Cool, Source::User, g_clock);
+  runFor(3000);
+  g_cli->setFan(3, Source::User, g_clock);
+  runFor(20000);
+  TEST_ASSERT_EQUAL(0, fanWrites());
+  g_sim->ignoreWrite[R_FAN] = true;   // in cool an ignored fan is resent (not the heat one-send rule)
+  g_sim->ignoreWrite[R_MODE] = false;
+  runFor(40000);  // cool taken, fan sent and ignored
+  TEST_ASSERT_EQUAL((int)Mode::Cool, g_sim->reg[R_MODE]);
+  const int n = fanWrites();
+  TEST_ASSERT_TRUE(n >= 1);
+  runFor(30000);
+  TEST_ASSERT_TRUE(fanWrites() > n);
+  TEST_ASSERT_TRUE(st().applying(R_FAN));
+}
+
+void test_fan_and_temp_sent_after_hold_limit() {
+  startAndSettle();  // cool, fan 2
+  g_sim->ignoreWrite[R_MODE] = true;  // the AC never takes heat
+  g_cli->setMode(Mode::Heat, Source::User, g_clock);
+  runFor(3000);
+  g_cli->setFan(3, Source::User, g_clock);
+  g_cli->setTempX10(250, Source::User, g_clock);
+  runFor(AIM_HOLD_MAX_MS - 3000 - 2000);  // just before the limit: still held
+  TEST_ASSERT_EQUAL(0, fanWrites());
+  TEST_ASSERT_EQUAL(0, tempWrites());
+  runFor(10000);  // past the limit: sent anyway, the AC (still cool) takes them
+  TEST_ASSERT_EQUAL(1, fanWrites());
+  TEST_ASSERT_EQUAL(1, tempWrites());
+  TEST_ASSERT_EQUAL(3, g_sim->reg[R_FAN]);
+  TEST_ASSERT_EQUAL(250, g_sim->reg[R_SET]);
+  TEST_ASSERT_FALSE(st().applying(R_FAN));
+  TEST_ASSERT_FALSE(st().applying(R_SET));
+  TEST_ASSERT_TRUE(st().applying(R_MODE));  // the mode keeps being resent
 }
 
 void test_no_resend_after_power_off() {
@@ -807,8 +989,16 @@ int main(int, char **) {
   RUN_TEST(test_cool_heat_resent_without_limit);
   RUN_TEST(test_heat_cool_taken_on_a_retry);
   RUN_TEST(test_refused_cleared_by_next_change);
+  RUN_TEST(test_resend_adds_only_the_write);
+  RUN_TEST(test_mode_held_while_ac_off);
+  RUN_TEST(test_mode_held_while_off_then_rc_power_on);
   RUN_TEST(test_fan_in_heat_sent_once_then_ac_value);
+  RUN_TEST(test_fan_in_heat_with_ac_off_resent_while_off);
+  RUN_TEST(test_fan_resent_while_off_up_to_the_limit);
   RUN_TEST(test_fan_in_cool_still_resent);
+  RUN_TEST(test_fan_and_temp_held_while_cool_heat_applies);
+  RUN_TEST(test_fan_held_during_heat_cool_then_resent_in_cool);
+  RUN_TEST(test_fan_and_temp_sent_after_hold_limit);
   RUN_TEST(test_no_resend_after_power_off);
   RUN_TEST(test_no_resend_after_handheld_change);
   RUN_TEST(test_new_choice_replaces_resend);

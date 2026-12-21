@@ -12,6 +12,12 @@
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "aim/AcController.h"
+#include "dev/screen_shot.h"
+#if RC_DEV_TOOLS
+#include "dev/vec_bench.h"
+#include "io/backlight.h"
+#include "io/touch_buttons.h"
+#endif
 
 namespace ai_log {
 
@@ -32,7 +38,8 @@ const char* const kName[SENSOR_COUNT] = { "co2", "pm25", "pm10", "tvoc_ugm3", "t
 
 struct __attribute__((packed)) Rec {
 	uint32_t seq;			// 1 부터 증가, kEmpty = 빈 칸
-	uint32_t upMin;			// 부팅 후 분
+	uint32_t upMin : 24;	// 부팅 후 분
+	uint32_t ac : 8;		// 에어컨 상태 (kAc 순서). 0 = 기록 없음 (2026-12-17 이전 기록)
 	uint8_t yy, mo, dd, hh, mi;	// 시계 (state bit5 일 때만)
 	uint8_t state;			// bit0-1 운전 (0 정지, 1 전열, 2 바이패스, 3 청정), bit2-3 풍량, bit4 AI 모드, bit5 시계
 	uint16_t magic;
@@ -50,6 +57,18 @@ bool valid(const Rec& r) { return r.magic == kMagic && r.seq != kEmpty && r.seq 
 
 bool readRec(int i, Rec& r) {
 	return esp_partition_read(s_part, (size_t)i * sizeof(Rec), &r, sizeof(Rec)) == ESP_OK;
+}
+
+// 에어컨이 실제로 알려 온 상태 (보내는 중인 값 아님). none = 연동 안 됨
+const char* const kAc[] = { "", "none", "off", "auto", "cool", "dry", "fan", "heat" };
+constexpr uint32_t kAcCount = sizeof(kAc) / sizeof(kAc[0]);
+
+uint32_t acNow() {
+	const aim::AcState a = AcController::instance().snapshot();
+	if( !a.controllable() ) return 1;
+	if( a.reg[aim::R_POWER] == 0 ) return 2;
+	const uint32_t mode = a.reg[aim::R_MODE];	// aim::Mode: Auto, Cool, Dry, Fan, Heat
+	return mode <= 4 ? 3 + mode : 0;
 }
 
 int16_t pack(float v, int i) {
@@ -93,6 +112,7 @@ void printHeader() {
 	printf("AILOG,seq,time,uptime_min,ai_mode,run,fan");
 	for( int i = 0 ; i < SENSOR_COUNT ; i++ )
 		printf(",%s_pred,%s_model,%s_nochange,%s_real", kName[i], kName[i], kName[i], kName[i]);
+	printf(",ac");	// 맨 뒤: 앞 칸의 순서는 그대로 (PC 도구)
 	printf("\n");
 }
 
@@ -109,6 +129,7 @@ void printRec(const Rec& r) {
 			else printf(",%.*f", kDecimals[i], r.v[i][k] / kScale[i]);
 		}
 	}
+	printf(",%s", r.ac < kAcCount ? kAc[r.ac] : "");
 	printf("\n");
 }
 
@@ -178,6 +199,7 @@ void command(char* line) {
 	}
 }
 
+#if RC_DEV_TOOLS  // 시험 명령: 개발용 빌드에만 (dev/dev_tools.h)
 // "aim off" / "aim auto": 삼성 연동 끄기 / 자동, PLC health 비교 시험용.
 // 부팅하면 다시 AUTO (AcController::loadCfg 가 AUTO 로 고정).
 void aimCommand(const char* line) {
@@ -187,6 +209,96 @@ void aimCommand(const char* line) {
 	else printf("[AIM] console: \"aim off\" or \"aim auto\" (now %s, back to AUTO at boot)\n",
 				AcController::linkModeName(ac.linkMode()));
 }
+
+// "bl" / "bl N" / "bl freq HZ" / "bl dim" / "bl full" / "bl reset":
+// 백라이트 깜빡임 시험용 (재부팅하면 기본값 복귀).
+void blCommand(const char* line) {
+	const char* arg = line + 2;
+	while( *arg == ' ' ) arg++;
+	if( !*arg ) {
+		printf("[BL] on=%d dim=%d level=%u%% duty=%u/255 freq=%luHz  "
+			   "(cmd: bl 0..100 | bl freq 50..25000 | bl dim | bl full | bl reset)\n",
+			   backlight::isOn(), backlight::isDim(), backlight::brightness(),
+			   backlight::currentDuty(), (unsigned long)backlight::freqHz());
+		return;
+	}
+	if( !strcmp(arg, "dim") ) {
+		backlight::setDim(true);
+	} else if( !strcmp(arg, "full") ) {
+		backlight::setDim(false);
+	} else if( !strcmp(arg, "reset") ) {
+		backlight::setFreq(200);
+		backlight::setBrightness(BL_LEVEL_PCT);
+		backlight::setDim(false);
+	} else if( !strncmp(arg, "freq", 4) && (arg[4] == ' ' || arg[4] == 0) ) {
+		const char* farg = arg + 4;
+		while( *farg == ' ' ) farg++;
+		char* end = nullptr;
+		const long hz = strtol(farg, &end, 10);
+		if( end == farg || *end != 0 || hz < 50 || hz > 25000 || !backlight::setFreq((uint32_t)hz) ) {
+			printf("[BL] invalid freq (use 50..25000 Hz)\n");
+			return;
+		}
+	} else {
+		char* end = nullptr;
+		const long pct = strtol(arg, &end, 10);
+		if( end == arg || *end != 0 || pct < 0 || pct > 100 ) {
+			printf("[BL] usage: bl | bl 0..100 | bl freq 50..25000 | bl dim | bl full | bl reset\n");
+			return;
+		}
+		backlight::setBrightness((uint8_t)pct);
+	}
+	printf("[BL] -> on=%d dim=%d level=%u%% duty=%u/255 freq=%luHz\n",
+		   backlight::isOn(), backlight::isDim(), backlight::brightness(),
+		   backlight::currentDuty(), (unsigned long)backlight::freqHz());
+}
+
+// "key <btn>" / "key hold <btn> <ms>" / "key combo <btn1> <btn2> [ms]":
+// 물리 터치 버튼 가상 입력 (자동화/에이전트 디버깅용, 개발 빌드 전용).
+bool parseKeyBtn(const char* s, uint8_t* bitOut) {
+	using touch::Button;
+	Button b;
+	if( !strcmp(s, "back") || !strcmp(s, "esc") ) b = Button::Back;
+	else if( !strcmp(s, "ok") || !strcmp(s, "enter") ) b = Button::Ok;
+	else if( !strcmp(s, "right") || !strcmp(s, "r") ) b = Button::Right;
+	else if( !strcmp(s, "down") || !strcmp(s, "d") ) b = Button::Down;
+	else if( !strcmp(s, "up") || !strcmp(s, "u") ) b = Button::Up;
+	else if( !strcmp(s, "left") || !strcmp(s, "l") ) b = Button::Left;
+	else if( !strcmp(s, "set") || !strcmp(s, "setting") ) b = Button::Setting;
+	else if( !strcmp(s, "power") || !strcmp(s, "pwr") ) b = Button::Power;
+	else return false;
+	*bitOut = (uint8_t)(1u << static_cast<uint8_t>(b));
+	return true;
+}
+
+void keyCommand(const char* line) {
+	char a[16] = {}, b[16] = {}, c[16] = {}, d[16] = {};
+	const int n = sscanf(line + 3, "%15s %15s %15s %15s", a, b, c, d);
+	uint8_t b1 = 0, b2 = 0;
+	if( n == 1 && parseKeyBtn(a, &b1) ) {
+		touch::injectMask(b1, 80);
+		printf("[KEY-SIM] tap %s\n", a);
+	} else if( n == 3 && !strcmp(a, "hold") && parseKeyBtn(b, &b1) ) {
+		const long ms = strtol(c, nullptr, 10);
+		if( ms < 40 || ms > 10000 ) {
+			printf("[KEY-SIM] invalid hold ms (40..10000)\n");
+			return;
+		}
+		touch::injectMask(b1, (uint32_t)ms);
+		printf("[KEY-SIM] hold %s %ldms\n", b, ms);
+	} else if( (n == 3 || n == 4) && !strcmp(a, "combo") && parseKeyBtn(b, &b1) && parseKeyBtn(c, &b2) ) {
+		const long ms = n == 4 ? strtol(d, nullptr, 10) : 3100;
+		if( ms < 40 || ms > 10000 ) {
+			printf("[KEY-SIM] invalid combo ms (40..10000)\n");
+			return;
+		}
+		touch::injectMask((uint8_t)(b1 | b2), (uint32_t)ms);
+		printf("[KEY-SIM] combo %s+%s %ldms\n", b, c, ms);
+	} else {
+		printf("[KEY-SIM] usage: key <power|set|left|up|down|right|ok|back> | key hold <btn> <ms> | key combo <b1> <b2> [ms]\n");
+	}
+}
+#endif  // RC_DEV_TOOLS
 
 // 시리얼 콘솔 (UART0) 한 줄씩. 로그 출력 (printf) 은 그대로.
 void consoleTask(void*) {
@@ -198,7 +310,14 @@ void consoleTask(void*) {
 		if( ch == '\r' || ch == '\n' ) {
 			line[len] = 0;
 			if( !strncmp(line, "ailog", 5) ) command(line);
+#if RC_DEV_TOOLS
+			else if( !strncmp(line, "shot", 4) && (line[4] == 0 || line[4] == ' ') ) screen_shot::command(line + 4);
+			else if( !strcmp(line, "ai table") ) ai_predict::printRule();
 			else if( !strncmp(line, "aim", 3) ) aimCommand(line);
+			else if( !strncmp(line, "bl", 2) && (line[2] == 0 || line[2] == ' ') ) blCommand(line);
+			else if( !strncmp(line, "key", 3) && (line[3] == 0 || line[3] == ' ') ) keyCommand(line);
+			else if( !strncmp(line, "vec", 3) && (line[3] == 0 || line[3] == ' ') ) vec_bench::command(line);
+#endif
 			len = 0;
 		} else if( len < (int)sizeof(line) - 1 ) {
 			line[len++] = (char)ch;
@@ -241,6 +360,7 @@ void append(const ai_predict::Check& c, const Meta& m) {
 	}
 	const int run = !m.running ? 0 : m.bypass ? 2 : m.clean ? 3 : 1;
 	r.state = (uint8_t)(run | ((m.fan & 3) << 2) | (m.aiMode ? 0x10 : 0) | (m.clock ? 0x20 : 0));
+	r.ac = acNow();
 	r.magic = kMagic;
 	for( int i = 0 ; i < SENSOR_COUNT ; i++ ) {
 		if( !c.has[i] ) {

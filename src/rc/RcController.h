@@ -120,6 +120,10 @@ public:
 	RcDto getState();
 	// 가동/정지 예약 남은 분 (화면 카운트다운용). 예약이 없으면 -1.
 	int reserveLeftMin();
+	// 취침모드 남은 분 (8시간부터 카운트다운), -1 = 취침 아님
+	int sleepLeftMin();
+	// 취침이 끝났으면 한 번 true (8시간 끝, 청정/자동/AI 로 바꿈): "취침 모드가 종료되었습니다"
+	bool takeSleepEnded();
 	// 예약 때문에 화면을 켜야 하면 1, 꺼야 하면 2, 어둡게 3 (한 번만 반환), 아니면 0.
 	// 가동예약 설정 → 어둡게, 가동예약 실행 → 켬, 정지예약 실행 → 끔.
 	int takeScreenRequest();
@@ -179,6 +183,7 @@ private:
 	// 10분 예약을 MAIN 이 정확히 지킬 수 없음). 남은 분은 NVS 에 저장 (정전 대비).
 	void armReserve(uint16_t minutes);	// mutex 잡은 상태
 	void tickReserve();					// UI 태스크
+	void tickSleep();					// UI 태스크: 취침 8시간 카운트, 끝나면 해제
 	void saveReserveLeft(uint16_t minutes);
 	uint16_t loadReserveLeft();
 	void saveFilterMinutes(uint32_t minutes);
@@ -216,6 +221,10 @@ private:
 	uint8_t m_resvFired = 0;		// takeScreenRequest 용: 1 켬 / 2 끔 / 3 어둡게
 	uint16_t m_resvMin = 0;			// 사용자가 고른 예약 시간 (분, 화면 표시용)
 	uint32_t m_resvDueMs = 0;		// 예약 실행 시각 (millis)
+	bool m_sleepActive = false;		// 취침 카운트 중
+	uint32_t m_sleepDueMs = 0;		// 취침 해제 시각 (millis)
+	int m_sleepShownMin = -1;		// 화면에 마지막으로 알린 남은 분
+	bool m_sleepEnded = false;		// 화면 알림 대기 (takeSleepEnded)
 	uint16_t m_resvSavedMin = 0;	// NVS 에 마지막으로 저장한 남은 분
 
 	uint32_t m_filterTickMs;	// countFilterTime 마지막 호출 시각

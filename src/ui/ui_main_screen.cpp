@@ -8,6 +8,9 @@
 #include "ui_fan_fill.h"
 #include "ui_format.h"
 #include "ui_ai_panel.h"
+#include "ui_erv_pick.h"
+
+#include <string>
 
 #include <stdio.h>
 
@@ -27,6 +30,7 @@ lv_obj_t *s_aqi_rh_label = nullptr;
 
 lv_obj_t *s_fan_zone[2][3] = {};  // [급기, 배기][약, 중, 강] ring zones
 lv_obj_t *s_fan_lvl[2][3] = {};   // 약 / 중 / 강 markers around each ring, current one lit
+lv_obj_t *s_fan_lvl_halo[2][3][8] = {};  // CARD_BG glyph halo so the arc can run under the letters
 int s_fan_level = 0;              // 0-3
 int s_fan_vsp[2] = {};            // 급기, 배기 in 0.05 V units (0 = fan not running)
 lv_obj_t *s_lock_icon = nullptr;  // under the 급기 / 배기 labels, visible while locked
@@ -34,6 +38,16 @@ lv_obj_t *s_reservation_label = nullptr;
 lv_obj_t *s_resv_row = nullptr;  // invisible while no timer is set
 lv_obj_t *s_mode_badge_label = nullptr;
 ui_ai_panel::Panel s_ai;  // AI mode: forecast table under the fan rings (timer row hidden)
+
+// ▲ / ▼ frame (handle_key): -1 none, 0 모드 badge, 1 fan rings.
+lv_obj_t *s_mode_pill = nullptr;
+lv_obj_t *s_fan_box = nullptr;
+int s_pick = -1;
+uint32_t s_pickKeyMs = 0;
+lv_timer_t *s_pickTimer = nullptr;
+constexpr uint32_t kPickIdleMs = 30000;
+std::string s_badge_real;  // main.cpp's values, shown again after a ◀ ▶ pick
+int s_fan_real = 0;
 
 // ---- style helpers (plain / row / label shared: ui_widgets.h) ----
 
@@ -110,10 +124,30 @@ void redraw_fans() {
       lv_obj_t *l = s_fan_lvl[f][z];
       if (!l) continue;
       const bool lit = s_fan_level == z + 1;
+      const lv_font_t *font = lit ? &ui_font_sm : &ui_font_xs;
       lv_obj_set_style_text_color(l, c(lit ? ACCENT_CYAN : TEXT_DIM), 0);
-      lv_obj_set_style_text_font(l, lit ? &ui_font_sm : &ui_font_xs, 0);
+      lv_obj_set_style_text_font(l, font, 0);
+      for (int i = 0; i < 8; i++) {
+        if (s_fan_lvl_halo[f][z][i]) lv_obj_set_style_text_font(s_fan_lvl_halo[f][z][i], font, 0);
+      }
     }
   }
+}
+
+// Same spot as the level label, 1 px CARD_BG copies around it. The zone arc
+// keeps its colour; the letters stay readable where the fill runs through them.
+void place_fan_lvl(lv_obj_t *parent, int f, int z, const char *text, lv_align_t align, lv_coord_t x, lv_coord_t y) {
+  static const lv_coord_t ox[8] = {-1, 1, 0, 0, -1, -1, 1, 1};
+  static const lv_coord_t oy[8] = {0, 0, -1, 1, -1, 1, -1, 1};
+  for (int i = 0; i < 8; i++) {
+    lv_obj_t *h = make_label(parent, text, &ui_font_xs, CARD_BG);
+    lv_obj_set_style_bg_opa(h, LV_OPA_TRANSP, 0);
+    lv_obj_clear_flag(h, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_align(h, align, x + ox[i], y + oy[i]);
+    s_fan_lvl_halo[f][z][i] = h;
+  }
+  s_fan_lvl[f][z] = make_label(parent, text, &ui_font_xs, TEXT_DIM);
+  lv_obj_align(s_fan_lvl[f][z], align, x, y);
 }
 
 // Value arc 0-100 over 270deg (gap at the bottom): track + rounded indicator.
@@ -191,12 +225,9 @@ void build_fan_gauge(lv_obj_t *parent, int f, const char *tag) {
   lv_obj_center(icon);
 
   // markers just outside each zone: 약 left, 중 top, 강 right
-  s_fan_lvl[f][0] = make_label(wrapper, tr("약", "Low"), &ui_font_xs, TEXT_DIM);
-  lv_obj_align(s_fan_lvl[f][0], LV_ALIGN_LEFT_MID, -16, 0);
-  s_fan_lvl[f][1] = make_label(wrapper, tr("중", "Mid"), &ui_font_xs, TEXT_DIM);
-  lv_obj_align(s_fan_lvl[f][1], LV_ALIGN_TOP_MID, 0, -18);
-  s_fan_lvl[f][2] = make_label(wrapper, tr("강", "High"), &ui_font_xs, TEXT_DIM);
-  lv_obj_align(s_fan_lvl[f][2], LV_ALIGN_RIGHT_MID, 16, 0);
+  place_fan_lvl(wrapper, f, 0, tr("약", "Low"), LV_ALIGN_LEFT_MID, -16, 0);
+  place_fan_lvl(wrapper, f, 1, tr("중", "Mid"), LV_ALIGN_TOP_MID, 0, -18);
+  place_fan_lvl(wrapper, f, 2, tr("강", "High"), LV_ALIGN_RIGHT_MID, 16, 0);
 
   make_label(col, tag, &ui_font_sm, TEXT_SECONDARY);
 }
@@ -214,7 +245,7 @@ lv_obj_t *build_fan_diagram(lv_obj_t *parent) {
   lv_obj_add_flag(row, LV_OBJ_FLAG_OVERFLOW_VISIBLE);
   build_fan_gauge(row, 0, tr("급기", "Supply"));
   build_fan_gauge(row, 1, tr("배기", "Exhaust"));
-  s_lock_icon = ui_icons::lock(box, 18, c(WARN));
+  s_lock_icon = ui_icons::lock(box, 22, c(WARN));
   lv_obj_set_style_opa(s_lock_icon, LV_OPA_TRANSP, 0);  // set_lock()
   redraw_fans();
   return box;
@@ -240,8 +271,9 @@ void build_card_climate(lv_obj_t *parent) {
   lv_obj_set_style_pad_column(pill, 6, 0);
   ui_icons::refresh(pill, 18, c(BADGE_TEXT));
   s_mode_badge_label = make_label(pill, tr("전열 모드", "VENTILATION"), &ui_font_sm, BADGE_TEXT);
+  s_mode_pill = pill;
 
-  build_fan_diagram(card);
+  s_fan_box = build_fan_diagram(card);
 
   // Timer row: shown only while a start / stop timer is set (set_reservation)
   lv_obj_t *resv = make_row(card, LV_PCT(100), 24, 6);
@@ -255,7 +287,91 @@ void build_card_climate(lv_obj_t *parent) {
   ui_ai_panel::build_compact(s_ai, card, resv);
 }
 
+void frame(lv_obj_t *o, bool on) {
+  if (!o) return;
+  lv_obj_set_style_outline_width(o, on ? 2 : 0, 0);
+  lv_obj_set_style_outline_color(o, c(ACCENT_CYAN), 0);
+  lv_obj_set_style_outline_opa(o, LV_OPA_COVER, 0);
+  lv_obj_set_style_outline_pad(o, 3, 0);
+  lv_obj_set_style_radius(o, 16, 0);
+}
+
+void show_real() {
+  if (s_mode_badge_label) {
+    lv_label_set_text(s_mode_badge_label, s_badge_real.c_str());
+    lv_obj_set_style_text_color(s_mode_badge_label, c(BADGE_TEXT), 0);
+  }
+  s_fan_level = s_fan_real;
+  redraw_fans();
+}
+
+void set_pick(int p) {  // moving the frame keeps what was picked: OK sends it all
+  s_pick = p;
+  frame(s_mode_pill, p == 0);
+  frame(s_fan_box, p == 1);
+}
+
+void pick_tick(lv_timer_t *) {
+  // 30 s without a key: what was not sent with OK is dropped, like Back
+  if (s_pick >= 0 && lv_tick_elaps(s_pickKeyMs) >= kPickIdleMs) {
+    ui_erv_pick::cancel();
+    show_real();
+    set_pick(-1);
+  }
+}
+
+void on_root_delete(lv_event_t *) {
+  if (s_pickTimer) lv_timer_del(s_pickTimer);
+  s_pickTimer = nullptr;
+  s_pick = -1;
+  ui_erv_pick::cancel();
+}
+
 } // namespace
+
+bool handle_key(touch::Button b) {
+  using touch::Button;
+  s_pickKeyMs = lv_tick_get();
+  switch (b) {
+    case Button::Up:
+      set_pick(0);
+      return true;
+    case Button::Down:
+      set_pick(1);
+      return true;
+    case Button::Left:
+    case Button::Right: {
+      if (s_pick < 0) return false;  // change the dashboard
+      const int dir = b == Button::Right ? +1 : -1;
+      if (s_pick == 0) {
+        lv_label_set_text(s_mode_badge_label, ui_erv_pick::mode_name(ui_erv_pick::step_mode(dir)));
+        lv_obj_set_style_text_color(s_mode_badge_label, c(WARN), 0);  // picked, not sent: OK applies
+      } else {
+        const int v = ui_erv_pick::step_fan(dir);  // -1: 자동 / AI / 양압·음압 pick the fan
+        if (v > 0) {
+          s_fan_level = v;
+          redraw_fans();
+        }
+      }
+      return true;
+    }
+    case Button::Ok:
+      if (s_pick < 0) return false;  // OK: main dashboard, as before
+      if (ui_erv_pick::has_pending()) {
+        ui_erv_pick::send();
+        show_real();
+      }
+      return true;
+    case Button::Back:
+      if (s_pick < 0) return false;
+      ui_erv_pick::cancel();
+      show_real();
+      set_pick(-1);
+      return true;
+    default:
+      return false;
+  }
+}
 
 lv_obj_t *create(lv_obj_t *parent) {
   lv_obj_t *root = make_plain(parent);
@@ -274,6 +390,10 @@ lv_obj_t *create(lv_obj_t *parent) {
 
   ui_dashboard_chrome::build_bottom_bar(root);
 
+  s_pick = -1;
+  if (s_pickTimer) lv_timer_del(s_pickTimer);
+  s_pickTimer = lv_timer_create(pick_tick, 100, nullptr);
+  lv_obj_add_event_cb(root, on_root_delete, LV_EVENT_DELETE, nullptr);
   return root;
 }
 
@@ -314,11 +434,14 @@ void set_indoor(float temp_c, int humidity_pct) {
 }
 
 void set_mode_badge(const char *text) {
-  if (s_mode_badge_label) lv_label_set_text(s_mode_badge_label, text);
+  s_badge_real = text ? text : "";
+  if (s_mode_badge_label && ui_erv_pick::pending_mode() < 0) lv_label_set_text(s_mode_badge_label, text);
 }
 
 void set_fan_level(int level) {
   if (level < 0 || level > 3) return;
+  s_fan_real = level;
+  if (ui_erv_pick::pending_fan() >= 0) return;  // a ◀ ▶ pick waits to be sent
   s_fan_level = level;
   redraw_fans();
 }
