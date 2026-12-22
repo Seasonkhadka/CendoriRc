@@ -581,3 +581,5 @@ Volts are supply / exhaust.
 * From about 13 people (or 5 toilets) the faster fan is already near 500 m³/h, so
   the CO₂ boost adds little or nothing.
 * Meeting room and private office give identical results.
+#   C e n d o r i R c o n t r o l l e r  
+ 
