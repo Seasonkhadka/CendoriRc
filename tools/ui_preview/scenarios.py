@@ -7,7 +7,7 @@ Each scenario presses keys like a user and checks:
   - the state afterwards (ERV mode / fan, timer, AC mode / fan / set temp, screen)
 
 This catches behaviour a person cannot see on the screen, e.g. "a framed value
-was sent without OK", "OK held 2 s toggled the AC with nothing framed".
+was sent without OK", "the power key switched a device with nothing framed".
 
 Run by hand (uses the newest simulator build):
     python tools/ui_preview/scenarios.py
@@ -182,16 +182,66 @@ def sc_split_ok_hold_no_frame(s):
 
 
 def sc_split_framed_ok_hold(s):
-    """AC split screen, AC card framed: OK held 2 s switches the AC (and back)."""
+    """AC split screen, AC card framed: OK held 2 s no longer switches the AC
+    (user 2026-12-22: the power key does it)."""
     home_dash(s, 3, True)
+    on0 = s.meta["ac_on"]
     s.tap("Up")
     s.take()
     s.hold("Ok", 2.6)
     got = [c for c in s.take() if c.startswith("AC power")]
-    expect(len(got) == 1, f"OK 2 s on the AC card sent {got}, expected one AC power")
-    s.hold("Ok", 2.6)  # switch it back
+    expect(got == [], f"OK 2 s on the AC card sent {got}")
+    expect(s.meta["ac_on"] == on0, "AC power changed")
     s.tap("Back", "Back")
     s.take()
+
+
+def sc_split_power_framed_ac(s):
+    """AC card framed (short OK): the power key switches only the AC, the screen stays on."""
+    home_dash(s, 3, True)
+    on0 = s.meta["ac_on"]
+    s.tap("Ok")
+    s.take()
+    s.tap("Power")
+    got = s.take()
+    expect([c for c in got if c.startswith("AC power")] == [f"AC power {0 if on0 else 1}"],
+           f"power on the AC card sent {got}")
+    expect(not [c for c in got if c.startswith("ERV ")], f"power on the AC card also sent {got}")
+    expect(s.meta["backlight"], "screen went off")
+    s.tap("Power")  # switch it back
+    expect(s.meta["ac_on"] == on0, "second power press did not switch the AC back")
+    s.tap("Back")
+    s.take()
+
+
+def sc_split_power_framed_erv(s):
+    """환기 card framed: the power key switches only the ERV, the screen stays on."""
+    home_dash(s, 3, True)
+    on0 = s.meta["erv_on"]
+    s.tap("Down")
+    s.take()
+    s.tap("Power")
+    got = s.take()
+    expect([c for c in got if c.startswith("ERV power")] == [f"ERV power {0 if on0 else 1}"],
+           f"power on the 환기 card sent {got}")
+    expect(not [c for c in got if c.startswith("AC ")], f"power on the 환기 card also sent {got}")
+    expect(s.meta["backlight"], "screen went off")
+    s.tap("Power")
+    s.tap("Back")
+    s.take()
+
+
+def sc_power_no_frame_screen_only(s):
+    """Nothing framed, every dashboard: power = screen light dim / full (never off), nothing sent."""
+    for dash, ac in ((3, True), (0, False), (1, False), (2, False)):
+        home_dash(s, dash, ac)
+        s.take()
+        s.tap("Power")
+        expect(s.meta["backlight"] and s.meta.get("dim"), f"dash {dash}: screen not dimmed (or turned off)")
+        s.tap("Power")
+        expect(s.meta["backlight"] and not s.meta.get("dim"), f"dash {dash}: screen did not come back to full")
+        got = s.take()
+        expect(got == [], f"dash {dash}: power with nothing framed sent {got}")
 
 
 def sc_timer_cancel_needs_button(s):
@@ -314,6 +364,9 @@ SCENARIOS = [
     sc_dash_c_mode_needs_ok,
     sc_split_ok_hold_no_frame,
     sc_split_framed_ok_hold,
+    sc_split_power_framed_ac,
+    sc_split_power_framed_erv,
+    sc_power_no_frame_screen_only,
     sc_timer_cancel_needs_button,
     sc_sleep_home_and_mode_end,
     sc_sleep_from_ai_auto_fan_cancel,

@@ -5,6 +5,7 @@
 #include <cstdlib>
 #include <cstring>
 
+#include "exhibit/Exhibit.h"
 #include "io/plc_protocol.h"
 #include "nvs.h"
 #include "nvs_flash.h"
@@ -178,6 +179,12 @@ void RcController::init() {
 	}
 	loaded.filterUsedMin = (err == ESP_OK) ? loadFilterMinutes() : 0;
 	if( loaded.pressure != RC::PRESS_NONE && !loaded.pressureActive() ) loaded.pressure = RC::PRESS_NONE;
+	if( exhibit::on() ) {
+		exhibit::init();
+		if( loaded.mode == RC::STOP ) loaded.mode = RC::RUN;
+		if( loaded.volume == 0 ) loaded.volume = 1;
+		exhibit::fillRc(loaded);
+	}
 	{
 		Guard g(m_mutex);
 		m_dto = loaded;
@@ -800,7 +807,9 @@ void RcController::setLocalSensors(const RC::SensorCache& sensor) {
 
 RcDto RcController::getState() {
 	Guard g(m_mutex);
-	return m_dto;
+	RcDto copy = m_dto;
+	if( exhibit::on() ) exhibit::fillRc(copy);
+	return copy;
 }
 
 int RcController::reserveLeftMin() {
@@ -888,25 +897,37 @@ void RcController::dispatchUi() {
 		copy = m_dto;
 		cb = m_callback;
 	}
+	if( exhibit::on() ) exhibit::fillRc(copy);
 	if( cb ) {
 		cb(copy);
 	}
 }
 
 void RcController::uiTick() {
-	const bool lost = plc_protocol::plcMsSinceLastFrame() > RC_LINK_TIMEOUT_MS;
-	if( lost != m_linkLost ) {
-		m_linkLost = lost;
-		{
-			Guard g(m_mutex);
-			m_dto.linkLost = lost;
+	if( exhibit::on() ) {
+		if( m_linkLost ) {
+			m_linkLost = false;
+			{
+				Guard g(m_mutex);
+				m_dto.linkLost = false;
+			}
+			notifyUi();
 		}
-		if( lost ) {
-			LOGW("MAIN link lost (> %d ms)", RC_LINK_TIMEOUT_MS);
-		} else {
-			LOGI("MAIN link restored");
+	} else {
+		const bool lost = plc_protocol::plcMsSinceLastFrame() > RC_LINK_TIMEOUT_MS;
+		if( lost != m_linkLost ) {
+			m_linkLost = lost;
+			{
+				Guard g(m_mutex);
+				m_dto.linkLost = lost;
+			}
+			if( lost ) {
+				LOGW("MAIN link lost (> %d ms)", RC_LINK_TIMEOUT_MS);
+			} else {
+				LOGI("MAIN link restored");
+			}
+			notifyUi();
 		}
-		notifyUi();
 	}
 
 	if( RC_FILTER_LOCAL_COUNT ) countFilterTime();

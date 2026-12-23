@@ -24,6 +24,7 @@
 #include "freertos/task.h"
 
 #include "aim/AcController.h"
+#include "exhibit/Exhibit.h"
 #include "dev/screen_shot.h"
 #include "dev/dev_timing.h"
 #include "dev/vec_bench.h"
@@ -181,6 +182,7 @@ static bool settingsIsOpen() {
 // Samsung AC connected (or its 통신 끊김 popup still due): dashboard A shows
 // the split right side. Not connected / 연동 OFF: the normal dashboard A.
 static bool samsungActive() {
+  if (exhibit::on()) return true;
   // The AC screen is the start screen whenever 삼성 연동 is AUTO / ON, also
   // before an AIM answered: power on its 냉난방 card probes (user 2026-12-22).
   if (AcController::instance().linkMode() != aim::LinkMode::Off) return true;
@@ -307,6 +309,17 @@ static AQI::Result refreshAirIndex(const RC::SensorCache &cache) {
   static const char *labelEn[] = {"-", "Good", "Moderate", "Bad", "Very bad"};
   static const uint32_t colors[] = {ui_theme::AQI_NONE, ui_theme::AQI_GOOD, ui_theme::AQI_NORMAL, ui_theme::AQI_BAD,
                                     ui_theme::AQI_VERY_BAD};
+  if (exhibit::on()) {
+    AQI::Result r;
+    r.level = AQI::NORMAL;
+    r.aqi = 72;
+    const char *label = tr(labelKo[r.level], labelEn[r.level]);
+    ui_main_screen::set_aqi(72, label, colors[r.level]);
+    ui_main_screen_samsung::set_aqi(72, label, colors[r.level]);
+    ui_main_screen_v2::set_aqi(72, label, colors[r.level]);
+    ui_main_screen_v3::set_aqi(72, (int)r.level);
+    return r;
+  }
   const AQI::Result r = AQI::evaluate(cache);
   const int shown = r.level == AQI::NONE ? -1 : (int)std::lround(r.aqi);
   const char *label = tr(labelKo[r.level], labelEn[r.level]);
@@ -485,6 +498,10 @@ static void aiTick() {
 // B6/B7/B8 replies. TVOC on the wire is ug/m3; the dashboard shows ppb.
 static void refreshLocalSensors() {
   RC::SensorCache cache;
+  int tvocPpb = -1;
+  if (exhibit::on()) {
+    exhibit::fillSensors(cache, tvocPpb);
+  } else {
   cache.hasTemp = sensors::hasTemp();
   cache.tempC = sensors::getTempC();
   cache.humidity = sensors::getHumidityPct();
@@ -492,13 +509,14 @@ static void refreshLocalSensors() {
   cache.co2 = cache.hasCo2 ? sensors::getCo2Ppm() : -1;
   cache.hasVoc = sensors::hasVocRaw();
   cache.tvoc = cache.hasVoc ? sensors::getTvocUg() : -1;
-  const int tvocPpb = cache.hasVoc ? sensors::getTvocPpb() : -1;
+  tvocPpb = cache.hasVoc ? sensors::getTvocPpb() : -1;
   cache.hasPm = sensors::hasPm();
   cache.pm25 = cache.hasPm ? sensors::getPm25Ug() : -1;
   cache.pm10 = cache.hasPm ? sensors::getPm10Ug() : -1;
   cache.pm1 = cache.hasPm ? sensors::getPm1Ug() : -1;
   cache.hasCo = sensors::hasCo();
   cache.co = cache.hasCo ? (int)std::lround(sensors::getCoPpm()) : -1;
+  }
 
   ui_main_screen::set_indoor(cache.hasTemp ? cache.tempC : -99.0f,
                             cache.hasTemp ? (int)(cache.humidity + 0.5f) : -1);
@@ -522,6 +540,10 @@ static void refreshLocalSensors() {
                                  sensors::getHour24(), sensors::getMinute());
     ui_main_screen_v3::set_time(sensors::getYear(), sensors::getMonth(), sensors::getDay(),
                                 sensors::getHour24(), sensors::getMinute());
+  } else if (exhibit::on()) {
+    ui_dashboard_chrome::set_time(2026, 12, 16, 15, 30);
+    ui_settings_screen::set_time(2026, 12, 16, 15, 30);
+    ui_main_screen_v3::set_time(2026, 12, 16, 15, 30);
   }
   RcController::instance().setLocalSensors(cache);
   s_lastCache = cache;
@@ -710,15 +732,17 @@ static void buildDashboards() {
   s_aiShown = -1;  // forecast panel built hidden
   s_dashS = lv_obj_create(NULL);
   ui_main_screen_samsung::create(s_dashS);
-  ui_dashboard_chrome::set_wifi_connected(WifiController::instance().getState().connected());
-  ui_main_screen_v3::set_wifi_connected(WifiController::instance().getState().connected());
+  const bool wifiOn = exhibit::on() || WifiController::instance().getState().connected();
+  ui_dashboard_chrome::set_wifi_connected(wifiOn);
+  ui_main_screen_v3::set_wifi_connected(wifiOn);
   s_dashStale = false;
 }
 
 // WifiController data callback - UI task only.
 static void wifiRefresh(const WifiDto &wifi) {
-  ui_dashboard_chrome::set_wifi_connected(wifi.connected());
-  ui_main_screen_v3::set_wifi_connected(wifi.connected());
+  const bool wifiOn = exhibit::on() || wifi.connected();
+  ui_dashboard_chrome::set_wifi_connected(wifiOn);
+  ui_main_screen_v3::set_wifi_connected(wifiOn);
   ui_settings_screen::set_wifi_state(wifi);
 }
 
@@ -1092,6 +1116,10 @@ static void appSetup() {
   AcController::instance().init();
   weekly_scheduler::init();
   if (!AIM_SHARES_PC_PORT || AcController::instance().linkMode() == AcController::LinkMode::Off) rs485_link::init();
+  if (exhibit::on()) {
+    refreshLocalSensors();
+    uiRefresh(RcController::instance().getState());
+  }
 
   // After NVS (RcController::init). Connects to the saved network, if any.
   WifiController::instance().setDataCallback(wifiRefresh);
@@ -1205,7 +1233,16 @@ static void appLoop() {
   plc_protocol::poll();
   backlight::tick();
 
-  if (sensors::poll()) refreshLocalSensors();
+  if (exhibit::on()) {
+    static uint32_t s_exSenMs = 0;
+    const uint32_t now = millis();
+    if (now - s_exSenMs >= 1000) {
+      s_exSenMs = now;
+      refreshLocalSensors();
+    }
+  } else if (sensors::poll()) {
+    refreshLocalSensors();
+  }
   aiTick();
   RcController::instance().uiTick();
   // timers switch the screen: start timer set -> dim (ERV off, countdown

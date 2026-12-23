@@ -1149,8 +1149,8 @@ HTML = """<!doctype html>
         </div>
 
         <div class="kp-group">
-          <button id="btn-Ok" class="key ok" data-btn="Ok" title="짧게: 선택/편집 · 2초 길게: 에어컨 전원">
-            <span class="ico">OK</span><span class="lbl">선택·2초AC</span>
+          <button id="btn-Ok" class="key ok" data-btn="Ok" title="짧게: 칸으로 들어가기 · 테두리 없이 2초: 메인 화면 (기기 켜기 / 끄기는 칸을 고른 뒤 전원)">
+            <span class="ico">OK</span><span class="lbl">짧게 들어가기</span>
           </button>
           <button id="btn-Back" class="key" data-btn="Back">
             <span class="ico">↩</span><span class="lbl">뒤돌아가기</span>
@@ -1160,7 +1160,7 @@ HTML = """<!doctype html>
     </div>
 
     <div class="hints">
-      키보드 단축키: <kbd>P</kbd> 전원 · <kbd>S</kbd> 설정 · <kbd>←</kbd> <kbd>↑</kbd> <kbd>↓</kbd> <kbd>→</kbd> 방향 · <kbd>Enter</kbd> OK (2초 길게: AC 전원) · <kbd>Esc</kbd> 뒤돌아가기 · <kbd>H</kbd> 설명서
+      키보드 단축키: <kbd>P</kbd> 전원 · <kbd>S</kbd> 설정 · <kbd>←</kbd> <kbd>↑</kbd> <kbd>↓</kbd> <kbd>→</kbd> 방향 · <kbd>Enter</kbd> OK (짧게: 들어가기 · 테두리 없이 2초: 메인) · <kbd>Esc</kbd> 뒤돌아가기 · <kbd>H</kbd> 설명서
     </div>
   </div>
 </section>
@@ -1852,16 +1852,16 @@ const GUIDE = [
       shots: [['pick']],
       n: 'OK 전에는 기기로 보내지 않습니다. ↩ 는 취소.' },
     { t: '화면 넘기기 · 메인 화면 정하기',
-      steps: [{ k: ['Left', 'Right'], l: '화면 1 ~ 4' }, { k: ['Ok'], l: '이 화면을 메인으로', or: true }],
+      steps: [{ k: ['Left', 'Right'], l: '화면 1 ~ 4' }, { k: ['Ok'], hold: '2초', l: '이 화면을 메인으로', or: true }],
       shots: [['dash1', '1'], ['dash2', '2'], ['dash3', '3'], ['dash4', '4']],
-      n: '아무 칸도 고르지 않았을 때입니다 (골랐으면 ↩ 먼저). 전원을 켜면 메인 화면부터 나옵니다.' },
-    { t: '에어컨 켜기 / 끄기',
-      steps: [{ k: ['Up'], l: '에어컨 칸 고르기' }, { k: ['Ok'], hold: '2초', l: '길게' }],
+      n: '아무 칸도 고르지 않았을 때입니다 (골랐으면 ↩ 먼저). 짧게 누르면 칸으로 들어갑니다. 꺼진 화면을 켜면 메인 화면부터 나옵니다.' },
+    { t: '에어컨 · 환기 켜기 / 끄기',
+      steps: [{ k: ['Up'], l: '에어컨 칸 (환기는 ▼)' }, { k: ['Power'], l: '켜기 / 끄기' }],
       shots: [['ac_card']],
-      n: '칸을 고르지 않고 OK 2초를 누르면 아무 일도 없습니다.' },
-    { t: '전원 버튼은 전체 끄기',
-      steps: [{ k: ['Power'], l: '환기 + 에어컨 끔' }, { k: ['Power'], l: '환기만 켬' }],
-      n: '에어컨은 따로 켭니다 (위의 OK 2초).' },
+      n: '고른 칸의 기기만 켜지고 꺼집니다. 화면은 꺼지지 않습니다. 화면 1 · 3에서는 줄을 고른 뒤 전원이 환기입니다.' },
+    { t: '전원 버튼: 칸을 안 골랐을 때',
+      steps: [{ k: ['Power'], l: '화면 어둡게' }, { k: ['Power'], l: '다시 밝게' }],
+      n: '기기는 그대로 돌아갑니다.' },
     { t: '잠금',
       steps: [{ k: ['Left', 'Right'], plus: true, hold: '3초' }], kb: ['←', '→'],
       shots: [['lock']],
@@ -1869,7 +1869,10 @@ const GUIDE = [
     { t: '히터 사용 켜기 / 끄기',
       steps: [{ k: ['Up', 'Down'], plus: true, hold: '3초' }], kb: ['↑', '↓'],
       shots: [['heater']],
-      n: '위쪽 줄에 히터 표시가 생깁니다.' },
+      n: '히터 표시는 본체가 히터 가동을 알려 줄 때만 위쪽 줄에 보입니다 (사용만 켜진 동안은 안 보임). 시뮬레이터는 켜면 바로 가동으로 봅니다.' },
+    { t: '화면이 밀렸을 때 다시 맞춤',
+      steps: [{ k: ['Down', 'Back'], plus: true, hold: '3초' }], kb: ['↓', 'Esc'],
+      n: '시뮬에서는 안내만 나옵니다. 실제 화면 밀림을 고치는 것은 개발용 보드입니다. 설정이 열려 있으면 안 됩니다. 코드는 3초지만 실제 기기는 4~5초 눌러야 할 때가 있습니다.' },
     { t: '풍량 0 (바람 멈춤)',
       steps: [{ k: ['Setting', 'Up'], plus: true, l: '함께' }], kb: ['S', '↑'],
       shots: [['fan0']],

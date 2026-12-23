@@ -629,7 +629,7 @@ bool RcController::setFunctionState(const std::string &func, bool on) {
   simCmd("ERV %s %d", func.c_str(), on ? 1 : 0);
   const bool unlocking = (func == "lock" && !on);
   if (simLockedOut(unlocking)) return false;
-  if (func == "heater") s_rc.heater = on;
+  if (func == "heater") s_rc.heater = s_rc.heaterRunning = on;  // fake main board: runs as soon as it is set
   else if (func == "lock") s_rc.ahuLock = on;
   else if (func == "sleep" || func == "night") s_rc.night = on;
   else if (func == "exhaust") s_rc.exhaust = on;
@@ -681,6 +681,7 @@ static constexpr int kW = 800;
 static constexpr int kH = 480;
 static uint16_t s_fb[kW * kH];
 static uint16_t s_blackFb[kW * kH] = {};
+static uint16_t s_dimFb[kW * kH];
 static lv_color_t s_drawBufMem[kW * 40];
 static lv_disp_draw_buf_t s_drawBuf;
 static lv_disp_drv_t s_dispDrv;
@@ -704,6 +705,10 @@ static lv_obj_t *s_draftClean = nullptr;  // separate simulator-only draft scree
 static lv_obj_t *s_draftClock = nullptr;
 static lv_obj_t *s_settingsScreen = nullptr;
 static int s_dashIndex = 0;
+static bool s_okWait = false;
+static bool s_okWaitLong = false;
+static uint32_t s_okWaitAt = 0;
+static constexpr uint32_t kOkMainMs = 2000;
 static constexpr int kDashCount = 4;
 static bool s_backlightOn = true;
 static bool s_settingPending = false;
@@ -973,6 +978,34 @@ static void setHomeDashboard(int idx) {
   showToast(tr("메인 화면으로 설정", "Set as main screen"));
 }
 
+static void enterDashboard() {
+  if ((s_dashIndex <= 1 && samsungActive()) || s_dashIndex == 3)
+    ui_main_screen_samsung::enter_default();
+  else if (s_dashIndex == 0)
+    ui_main_screen::enter_default();
+  else if (s_dashIndex == 2)
+    ui_main_screen_v3::enter_default();
+}
+
+static void okWaitTick() {
+  if (!s_okWait) return;
+  if (settingsIsOpen() || !s_backlightOn) {
+    s_okWait = false;
+    s_okWaitLong = false;
+    return;
+  }
+  if (touch::isPressed(touch::Button::Ok)) {
+    if (!s_okWaitLong && millis() - s_okWaitAt >= kOkMainMs) {
+      s_okWaitLong = true;
+      setHomeDashboard(s_dashIndex);
+    }
+    return;
+  }
+  if (!s_okWaitLong) enterDashboard();
+  s_okWait = false;
+  s_okWaitLong = false;
+}
+
 static void showDashboard() {
   if (s_dashStale) buildDashboards();
   const bool ac = samsungActive();
@@ -1008,28 +1041,34 @@ static void onLanguageChanged() {
 }
 
 static void onButtonPress(touch::Button b) {
+  if (s_okWait && b != touch::Button::Ok) {
+    s_okWait = false;
+    s_okWaitLong = false;
+  }
+
+  // Power (same as main.cpp, user 2026-12-22): a framed card / row -> that device
+  // ON / OFF, the screen stays on; nothing framed -> the screen light DIM / FULL only.
   if (b == touch::Button::Power) {
-    const bool acOn = s_ac.controllable() && s_ac.power();
-    if (s_rc.mode == RC::START_RESERVE && (!s_backlightOn || s_backlightDim)) {
+    if (!s_backlightOn || s_backlightDim) {
+      const bool wasOff = !s_backlightOn;
       s_backlightOn = true;
       s_backlightDim = false;
-      return;
-    }
-    if (acOn && !s_rc.isRunning() && !s_backlightOn) {
-      s_backlightOn = true;
-      s_backlightDim = false;
-      return;
-    }
-    const bool running = s_rc.isRunning() || acOn;
-    if (RcController::instance().setPowerState(!running)) {
-      if (acOn) AcController::instance().setPower(false);
-      s_backlightOn = !running;
-      s_backlightDim = false;
-      if (!running) {
+      if (wasOff) {
         s_dashIndex = homeDashboard();
         showDashboard();
       }
+      return;
     }
+    if (!settingsIsOpen()) {
+      if ((s_dashIndex <= 1 && samsungActive()) || s_dashIndex == 3) {
+        if (ui_main_screen_samsung::power_key()) return;
+      } else if ((s_dashIndex == 0 && ui_main_screen::has_pick()) ||
+                 (s_dashIndex == 2 && ui_main_screen_v3::has_pick())) {
+        RcController::instance().setPowerState(!s_rc.isRunning());
+        return;
+      }
+    }
+    s_backlightDim = true;  // dim, not off (user 2026-12-22)
     return;
   }
 
@@ -1058,6 +1097,11 @@ static void onButtonPress(touch::Button b) {
   }
 
   if (b == touch::Button::Up && touch::isPressed(touch::Button::Setting)) return;
+  // Back + ▼ 3 s (panel re-sync on a real board): neither key acts on its own.
+  if (!settingsIsOpen()) {
+    if (b == touch::Button::Down && touch::isPressed(touch::Button::Back)) return;
+    if (b == touch::Button::Back && touch::isPressed(touch::Button::Down)) return;
+  }
   if (lv_scr_act() == s_draftClean) {
     if (ui_draft_clean::handle_key(b)) return;
     if (b == touch::Button::Left || b == touch::Button::Right) {
@@ -1093,7 +1137,9 @@ static void onButtonPress(touch::Button b) {
       showDashboard();
       break;
     case touch::Button::Ok:
-      setHomeDashboard(s_dashIndex);
+      s_okWait = true;
+      s_okWaitLong = false;
+      s_okWaitAt = millis();
       break;
     default:
       break;
@@ -1101,6 +1147,7 @@ static void onButtonPress(touch::Button b) {
 }
 
 static void pumpPostKey() {
+  okWaitTick();
   if (s_settingPending) {
     if (settingsIsOpen()) {
       s_settingPending = false;
@@ -1144,9 +1191,10 @@ static void pumpPostKey() {
       uint32_t startMs;
       bool fired;
     };
-    static Combo s_combo[2] = {{touch::Button::Up, touch::Button::Down, 0, false},
-                               {touch::Button::Left, touch::Button::Right, 0, false}};
-    for (int i = 0; i < 2; i++) {
+    static Combo s_combo[3] = {{touch::Button::Up, touch::Button::Down, 0, false},
+                               {touch::Button::Left, touch::Button::Right, 0, false},
+                               {touch::Button::Down, touch::Button::Back, 0, false}};
+    for (int i = 0; i < 3; i++) {
       Combo &k = s_combo[i];
       const bool held = !settingsIsOpen() && touch::isPressed(k.a) && touch::isPressed(k.b);
       if (!held) {
@@ -1159,7 +1207,8 @@ static void pumpPostKey() {
         RcController &rc = RcController::instance();
         const RcDto st = rc.getState();
         if (i == 0) rc.setFunctionState("heater", !st.heater);
-        else rc.setFunctionState("lock", !st.ahuLock);
+        else if (i == 1) rc.setFunctionState("lock", !st.ahuLock);
+        else showToast(tr("화면 다시 시작", "Panel re-sync"));
       }
     }
   }
@@ -1216,11 +1265,12 @@ static void emitFrame() {
   for (size_t i = 0; i < s_cmds.size(); i++) cmds += (i ? ",\"" : "\"") + s_cmds[i] + "\"";
   cmds += "]";
   s_cmds.clear();
-  printf("FRAME {\"screen\":\"%s\",\"settings\":%s,\"backlight\":%s,\"dash\":%d,\"lang\":\"%s\",\"ac_link\":%s,\"erv_on\":%s,\"ac_on\":%s,"
+  printf("FRAME {\"screen\":\"%s\",\"settings\":%s,\"backlight\":%s,\"dim\":%s,\"dash\":%d,\"lang\":\"%s\",\"ac_link\":%s,\"erv_on\":%s,\"ac_on\":%s,"
          "\"erv_mode\":%d,\"erv_fan\":%d,\"resv\":%d,\"resv_pick\":%d,\"night\":%s,\"ac_mode\":%d,\"ac_fan\":%d,\"ac_set\":%d,\"cmds\":%s}\n",
          currentScreenLabel(),
          settingsIsOpen() ? "true" : "false",
          s_backlightOn ? "true" : "false",
+         s_backlightOn && s_backlightDim ? "true" : "false",
          s_dashIndex,
          ui_lang::en() ? "en" : "ko",
          AcController::instance().enabled() ? "true" : "false",
@@ -1231,7 +1281,18 @@ static void emitFrame() {
          s_rc.night ? "true" : "false",
          (int)s_ac.reg[aim::R_MODE], (int)s_ac.reg[aim::R_FAN], (int)s_ac.reg[aim::R_SET], cmds.c_str());
   fflush(stdout);
-  const uint16_t *src = s_backlightOn ? s_fb : s_blackFb;
+  const uint16_t *src = s_fb;
+  if (!s_backlightOn) {
+    src = s_blackFb;
+  } else if (s_backlightDim) {
+    // Same as the board: dim is 1/4 of the current backlight (not off).
+    for (int i = 0; i < kW * kH; i++) {
+      const uint16_t p = s_fb[i];
+      s_dimFb[i] = (uint16_t)(((((p >> 11) & 0x1F) >> 2) << 11) | ((((p >> 5) & 0x3F) >> 2) << 5) |
+                             ((p & 0x1F) >> 2));
+    }
+    src = s_dimFb;
+  }
   fwrite(src, sizeof(uint16_t), kW * kH, stdout);
   fflush(stdout);
 }

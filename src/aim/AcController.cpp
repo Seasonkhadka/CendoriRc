@@ -5,6 +5,7 @@
 #include <time.h>
 
 #include "esp_timer.h"
+#include "exhibit/Exhibit.h"
 #include "freertos/task.h"
 #include "io/aim_uart.h"
 #include "io/plc_window.h"
@@ -101,6 +102,11 @@ void AcController::init() {
   plc_window::init();
   loadCfg();
   loadHistory();
+  if (exhibit::on()) {
+    exhibit::init();
+    m_active = true;
+    return;
+  }
   m_cli.setAddress(m_cfg.addr);
   m_cli.setFeatures(m_cfg.swing, m_cfg.purify);
   // main.cpp starts the PC protocol only when the link is OFF.
@@ -150,6 +156,7 @@ void AcController::setFeatures(bool swing, bool purify) {
 // ---- State ----
 
 AcState AcController::snapshot() {
+  if (exhibit::on()) return exhibit::acSnapshot();
   if (!m_mutex) return AcState();
   lock();
   const AcState s = m_cli.state();
@@ -158,6 +165,7 @@ AcState AcController::snapshot() {
 }
 
 uint32_t AcController::takeEvents() {
+  if (exhibit::on()) return exhibit::takeAcEvents();
   if (!m_mutex) return 0;
   lock();
   const uint32_t e = m_uiEvents;
@@ -199,6 +207,7 @@ Result AcController::logResult(const char *what, int value, Result r) {
   unlock();
 
 Result AcController::setPower(bool on, Source s) {
+  if (exhibit::on()) return logResult("power", on, exhibit::setPower(on));
   if (!m_mutex) return Result::NotReady;
   lock();
   // AUTO, no AIM found: turning the AC on probes again (AIM_PROBE_MS); the
@@ -216,16 +225,19 @@ Result AcController::setPower(bool on, Source s) {
 }
 
 Result AcController::setMode(Mode m, Source s) {
+  if (exhibit::on()) return logResult("mode", (int)m, exhibit::setMode(m));
   AC_CALL(m_cli.setMode(m, s, nowMs()));
   return logResult("mode", (int)m, r);
 }
 
 Result AcController::setTempX10(int t, Source s) {
+  if (exhibit::on()) return logResult("set temp x10", t, exhibit::setTempX10(t));
   AC_CALL(m_cli.setTempX10(t, s, nowMs()));
   return logResult("set temp x10", t, r);
 }
 
 Result AcController::setFan(uint8_t fan, Source s) {
+  if (exhibit::on()) return logResult("fan", fan, exhibit::setFan(fan));
   AC_CALL(m_cli.setFan(fan, s, nowMs()));
   return logResult("fan", fan, r);
 }
