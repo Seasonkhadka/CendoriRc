@@ -192,9 +192,9 @@ void build_card_aqi(lv_obj_t *parent) {
   // Outer decorative tick ring, and a distinctly smaller glowing arc
   // nested well inside it (clear gap between the two - two rings, not a
   // single thick donut band).
-  lv_obj_center(make_tick_ring(wrapper, 176));
+  lv_obj_center(make_tick_ring(wrapper, 190));  // 176 -> 210, arc 124 -> 160: gap around the text (user 2026-12-22)
 
-  s_aqi_arc = make_value_arc(wrapper, 124, 7, 72);
+  s_aqi_arc = make_value_arc(wrapper, 140, 7, 72);
   lv_obj_center(s_aqi_arc);
 
   s_aqi_temp_label = make_label(wrapper, "--", &ui_font_xxl, TEXT_PRIMARY);
@@ -274,6 +274,10 @@ void build_card_climate(lv_obj_t *parent) {
   s_mode_pill = pill;
 
   s_fan_box = build_fan_diagram(card);
+  // English: the rings sit 1.5 mm high vs the AQI gauge (user 2026-12-22).
+  // 5.0" 800x480: 1.5 mm = 11 px (same 2 mm = 15 px as dash C lock).
+  // Korean too: the mode pill covered the "중" marks (user 2026-12-22).
+  lv_obj_set_style_translate_y(s_fan_box, 11, 0);
 
   // Timer row: shown only while a start / stop timer is set (set_reservation)
   lv_obj_t *resv = make_row(card, LV_PCT(100), 24, 6);
@@ -356,7 +360,7 @@ bool handle_key(touch::Button b) {
       return true;
     }
     case Button::Ok:
-      if (s_pick < 0) return false;  // OK: main dashboard, as before
+      if (s_pick < 0) return false;  // OK: main.cpp short = enter_default, 2 s = main dashboard
       if (ui_erv_pick::has_pending()) {
         ui_erv_pick::send();
         show_real();
@@ -371,6 +375,18 @@ bool handle_key(touch::Button b) {
     default:
       return false;
   }
+}
+
+void enter_default() {
+  if (s_pick >= 0) return;
+  s_pickKeyMs = lv_tick_get();
+  set_pick(0);
+}
+
+bool has_pick() {
+  if (s_pick < 0) return false;
+  s_pickKeyMs = lv_tick_get();  // the power key counts as a key: the frame stays
+  return true;
 }
 
 lv_obj_t *create(lv_obj_t *parent) {

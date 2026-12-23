@@ -48,7 +48,6 @@ constexpr int kVentModes = 4;
 const RC::UiMode kVentMode[kVentModes] = {RC::UI_VENTILATION, RC::UI_BYPASS, RC::UI_CLEAN, RC::UI_AUTO};
 const char *const kVentCmd[kVentModes] = {"ventilation", "bypass", "clean", "auto"};
 
-constexpr uint32_t kOkLongMs = 2000;
 constexpr uint32_t kMsgMs = 2500;
 constexpr uint32_t kAcRegs = aim::bit(aim::R_POWER) | aim::bit(aim::R_MODE) | aim::bit(aim::R_SET) |
                              aim::bit(aim::R_FAN) | aim::bit(aim::R_SWING) | aim::bit(aim::R_PURIFY);
@@ -85,8 +84,6 @@ int s_item = 0;   // AC: 0 temp 1 mode 2 fan / 환기: 0 mode 1 fan
 int s_eMode = 0, s_eTemp = 0, s_eFan = 0;
 int s_eVMode = -1, s_eVol = 1;
 uint32_t s_lastKey = 0;
-uint32_t s_okDown = 0;
-bool s_okFired = false;
 const char *s_msg = nullptr;  // short notice on a card ("변경할 수 없음")
 int s_msgCard = 0;
 uint32_t s_msgUntil = 0;
@@ -113,6 +110,7 @@ lv_obj_t *s_acApply = nullptr;
 lv_obj_t *s_acTempSlot = nullptr, *s_acTemp = nullptr;
 lv_obj_t *s_acFanSlot = nullptr, *s_acFanBar[AIM_FAN_STEPS] = {}, *s_acFanLbl[AIM_FAN_STEPS] = {};
 lv_obj_t *s_acIndoor = nullptr, *s_acStatus = nullptr, *s_acHint = nullptr;
+lv_obj_t *s_acRun = nullptr, *s_acRunDot = nullptr;  // bottom right: "● 운전 중" / "● 꺼짐" or a notice
 
 lv_obj_t *s_aiLine = nullptr;  // reserved for AI integration: built, hidden
 
@@ -120,6 +118,7 @@ lv_obj_t *s_vCard = nullptr, *s_vBody = nullptr;
 lv_obj_t *s_vBadgeSlot = nullptr, *s_vBadge = nullptr, *s_vMsg = nullptr;
 lv_obj_t *s_vFanSlot = nullptr, *s_vSeg[3] = {}, *s_vLvl = nullptr;
 lv_obj_t *s_vFilter = nullptr, *s_vLock = nullptr, *s_vResv = nullptr, *s_vResvText = nullptr, *s_vHint = nullptr;
+lv_obj_t *s_vRun = nullptr, *s_vRunDot = nullptr, *s_vRunText = nullptr;  // "● 운전 중" / "● 꺼짐"
 
 // ---- helpers ------------------------------------------------------------------
 
@@ -187,6 +186,31 @@ void show(lv_obj_t *o, bool on) {
   else lv_obj_add_flag(o, LV_OBJ_FLAG_HIDDEN);
 }
 
+// Running sign (user 2026-12-22: bigger, on both cards): a drawn dot (the fonts have
+// no ●) and a label. Not inside the card body, so it is not dimmed with the values.
+lv_obj_t *make_run_row(lv_obj_t *parent, lv_obj_t **dot, lv_obj_t **label) {
+  lv_obj_t *row = make_plain(parent);
+  lv_obj_set_size(row, 300, 24);  // fixed width, contents pushed to the right end
+  lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
+  lv_obj_set_flex_align(row, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+  lv_obj_set_style_pad_column(row, 6, 0);
+  *dot = make_plain(row);
+  lv_obj_set_size(*dot, 10, 10);
+  lv_obj_set_style_radius(*dot, 5, 0);
+  lv_obj_set_style_bg_opa(*dot, LV_OPA_COVER, 0);
+  *label = make_label(row, "", &ui_font_sm, TEXT_SECONDARY);
+  return row;
+}
+
+// state 1 = running (green, big), 0 = off (grey, big), -1 = a notice (small, no dot).
+void set_run(lv_obj_t *dot, lv_obj_t *label, int state, const char *text, uint32_t col) {
+  show(dot, state >= 0);
+  if (state >= 0) lv_obj_set_style_bg_color(dot, c(state ? GOOD : TEXT_DIM), 0);
+  lv_obj_set_style_text_font(label, state >= 0 ? &ui_font_sm : &ui_font_xs, 0);
+  lv_obj_set_style_text_color(label, c(state == 1 ? GOOD : col), 0);
+  lv_label_set_text(label, text);
+}
+
 int temp_min(int mode) { return aim::AimClient::tempMinX10((Mode)mode); }
 
 void clamp_edit_temp() {
@@ -206,6 +230,10 @@ void notice(int card, const char *msg) {
 }
 
 bool link_on() { return s_ac.link != Link::Off; }
+// The 냉난방 card can be framed: linked, or 삼성 연동 AUTO / ON with no AIM
+// found yet (power on it probes again, user 2026-12-22).
+bool ac_card_usable() { return link_on() || AcController::instance().linkMode() != aim::LinkMode::Off; }
+bool ac_probing() { return !link_on() && AcController::instance().probing(); }
 
 // Lost: the AIM does not answer, the AIM lost the AC, or it has been
 // searching longer than the AIM's own 3-minute link-loss time.
@@ -239,9 +267,8 @@ void render_ac() {
     lv_obj_set_style_bg_color(s_acDot, c(TEXT_DIM), 0);
     lv_label_set_text(s_acTemp, "--");
   } else {
-    // "<  냉방 (COOL)  >": ◀ ▶ change the mode (OK first to edit)
-    if (ui_lang::en()) snprintf(buf, sizeof(buf), "<  %s  >", kAcUp[mode]);
-    else snprintf(buf, sizeof(buf), "<  %s (%s)  >", kModeKo[mode], kAcUp[mode]);
+    // "<  냉방  >" / "<  COOL  >": one language only (user 2026-12-22). ◀ ▶ change the mode (OK first to edit)
+    snprintf(buf, sizeof(buf), "<  %s  >", ui_lang::en() ? kAcUp[mode] : kModeKo[mode]);
     lv_label_set_text(s_acBadge, buf);
     lv_obj_set_style_bg_color(s_acDot, c(kAcColor[mode]), 0);
     if (mode == (int)Mode::Fan) snprintf(buf, sizeof(buf), "--");  // 송풍: no set temp
@@ -271,15 +298,16 @@ void render_ac() {
   snprintf(buf, sizeof(buf), tr("실내 %s°C (에어컨 센서)", "Indoor %s°C (AC sensor)"), t);
   lv_label_set_text(s_acIndoor, buf);
 
-  // No data / link lost: grey (last values); off: half.
-  lv_obj_set_style_opa(s_acBody, !a.controllable() ? LV_OPA_30 : (!a.power() && !edit) ? LV_OPA_50 : LV_OPA_COVER, 0);
+  // No data / link lost: grey (last values); off: much dimmer (user 2026-12-22).
+  lv_obj_set_style_opa(s_acBody, !a.controllable() ? LV_OPA_30 : (!a.power() && !edit) ? LV_OPA_30 : LV_OPA_COVER, 0);
 
   uint32_t col = TEXT_SECONDARY;
+  int run = -1;  // 1 운전 중, 0 꺼짐, -1 a notice
   const char *txt;
   if (s_msg && s_msgCard == 0) {
     txt = s_msg;
     col = WARN;
-  } else if (!data && a.link == Link::Searching) {
+  } else if (!data && (a.link == Link::Searching || ac_probing())) {
     txt = tr("에어컨 찾는 중...", "Searching for the AC...");
     col = TEXT_DIM;
   } else if (!a.controllable()) {
@@ -296,12 +324,12 @@ void render_ac() {
     txt = buf;
     col = DANGER;
   } else {
+    run = a.power() ? 1 : 0;
     txt = a.power() ? tr("운전 중", "Running") : tr("꺼짐", "Off");
   }
-  lv_label_set_text(s_acStatus, txt);
-  lv_obj_set_style_text_color(s_acStatus, c(col), 0);
+  set_run(s_acRunDot, s_acStatus, run, txt, col);
 
-  show(s_acStatus, !edit);
+  show(s_acRun, !edit);
   show(s_acIndoor, !edit);
   show(s_acHint, edit);
   set_slot(s_acTempSlot, edit && s_item == 0);
@@ -317,8 +345,7 @@ void render_vent() {
 
   if (edit && s_eVMode >= 0) {
     const int vm = kVentMode[s_eVMode];
-    if (ui_lang::en()) snprintf(buf, sizeof(buf), "<  %s  >", ui_format::mode_en(vm));
-    else snprintf(buf, sizeof(buf), "<  %s (%s)  >", ui_format::mode_ko(vm), ui_format::mode_en(vm));
+    snprintf(buf, sizeof(buf), "<  %s  >", ui_lang::en() ? ui_format::mode_en(vm) : ui_format::mode_ko(vm));  // one language only
     lv_label_set_text(s_vBadge, buf);
   } else if (v.known) {
     snprintf(buf, sizeof(buf), "<  %s  >", v.badge);  // ◀ ▶ change the mode (OK first to edit)
@@ -345,7 +372,10 @@ void render_vent() {
              v.resvMin / 60, v.resvMin % 60);
     lv_label_set_text(s_vResvText, buf);
   }
-  lv_obj_set_style_opa(s_vBody, (v.running || edit) ? LV_OPA_COVER : LV_OPA_50, 0);
+  lv_obj_set_style_opa(s_vBody, (v.running || edit) ? LV_OPA_COVER : LV_OPA_30, 0);  // off: much dimmer
+  if (v.known) set_run(s_vRunDot, s_vRunText, v.running ? 1 : 0, v.running ? tr("운전 중", "Running") : tr("꺼짐", "Off"), TEXT_SECONDARY);
+  show(s_vRun, v.known && !edit);  // the key hint takes the bottom line while editing
+  lv_obj_align(s_vRun, LV_ALIGN_BOTTOM_RIGHT, v.locked ? -48 : -12, -6);  // same place as the AC's; left of the lock
 
   // While the card is edited the key hint takes the bottom line: the timer / sleep
   // row moves up above it instead of hiding (user 2026-12-18).
@@ -364,7 +394,7 @@ void render_top() {
   const AcState &a = s_ac;
   char ac[40], buf[96];
   if (!a.everValid) {
-    // Never answered yet: the RC keeps trying (AIM_RETRY_MS), so it says so.
+    // Never answered yet: the RC keeps polling, so it says so.
     snprintf(ac, sizeof(ac), "%s", a.link == Link::Searching ? tr("에어컨 찾는 중", "AC searching") : tr("에어컨 --", "AC --"));
   } else if (!a.controllable()) {
     snprintf(ac, sizeof(ac), "%s", tr("에어컨 --", "AC --"));
@@ -380,8 +410,8 @@ void render_top() {
       snprintf(ac, sizeof(ac), "%s %s°C", tr(kModeKo[m], kModeEn[m]), t);
     }
   }
-  snprintf(buf, sizeof(buf), "%s · %s", ac, s_erv.known ? s_erv.badge : "--");
-  lv_label_set_text(s_topStatus, buf);
+  (void)buf;
+  lv_label_set_text(s_topStatus, "");  // no mode / temp summary at the top (user 2026-12-22)
 
   // Right end: "⚠ 에어컨" on error / lost link, AC filter alarm, else the
   // shared ERV filter text (slides 5, 17, 20).
@@ -456,7 +486,7 @@ void build_aqi(lv_obj_t *row) {
 
   lv_obj_t *meter = lv_meter_create(w);
   lv_obj_remove_style_all(meter);
-  lv_obj_set_size(meter, 176, 176);
+  lv_obj_set_size(meter, 190, 190);
   lv_obj_center(meter);
   lv_obj_clear_flag(meter, LV_OBJ_FLAG_CLICKABLE);
   lv_meter_scale_t *sc = lv_meter_add_scale(meter);
@@ -467,7 +497,7 @@ void build_aqi(lv_obj_t *row) {
 
   s_aqiArc = lv_arc_create(w);
   lv_obj_remove_style_all(s_aqiArc);
-  lv_obj_set_size(s_aqiArc, 124, 124);
+  lv_obj_set_size(s_aqiArc, 140, 140);
   lv_obj_center(s_aqiArc);
   lv_obj_clear_flag(s_aqiArc, LV_OBJ_FLAG_CLICKABLE);
   lv_arc_set_bg_angles(s_aqiArc, 135, 45);
@@ -506,6 +536,8 @@ void build_ac(lv_obj_t *col) {
   lv_obj_align(s_acDot, LV_ALIGN_LEFT_MID, 8, 0);
   s_acBadge = make_label(s_acBadgeSlot, "--", &ui_font_sm, TEXT_PRIMARY);
   lv_obj_align(s_acBadge, LV_ALIGN_LEFT_MID, 22, 0);
+  lv_obj_set_width(s_acBadgeSlot, LV_SIZE_CONTENT);  // the frame fits the mode name
+  lv_obj_set_style_pad_right(s_acBadgeSlot, 10, 0);
 
   s_acTempSlot = make_slot(s_acBody, 10, 34, 140, 52);
   s_acTemp = make_label(s_acTempSlot, "--", &ui_font_xxl, TEXT_PRIMARY);
@@ -546,8 +578,8 @@ void build_ac(lv_obj_t *col) {
   lv_obj_align(s_acIndoor, LV_ALIGN_BOTTOM_LEFT, 14, -8);
 
   // Not dimmed: status / hint / applying.
-  s_acStatus = make_label(s_acCard, "", &ui_font_xs, TEXT_SECONDARY);
-  lv_obj_align(s_acStatus, LV_ALIGN_BOTTOM_RIGHT, -12, -8);
+  s_acRun = make_run_row(s_acCard, &s_acRunDot, &s_acStatus);
+  lv_obj_align(s_acRun, LV_ALIGN_BOTTOM_RIGHT, -12, -6);
   s_acHint = make_hint(s_acCard);
   lv_obj_align(s_acHint, LV_ALIGN_BOTTOM_RIGHT, -10, -6);
   s_acApply = make_label(s_acCard, tr("적용 중...", "Applying..."), &ui_font_xs, WARN);
@@ -574,6 +606,8 @@ void build_vent(lv_obj_t *col) {
   s_vBadgeSlot = make_slot(s_vBody, 56, 3, 250, 26);
   s_vBadge = make_label(s_vBadgeSlot, "--", &ui_font_sm, TEXT_PRIMARY);
   lv_obj_align(s_vBadge, LV_ALIGN_LEFT_MID, 8, 0);
+  lv_obj_set_width(s_vBadgeSlot, LV_SIZE_CONTENT);  // the frame fits the mode name
+  lv_obj_set_style_pad_right(s_vBadgeSlot, 10, 0);
 
   // One shared fan speed 1..3 (same as dashboard A).
   s_vFanSlot = make_slot(s_vBody, 8, 40, 230, 30);
@@ -598,6 +632,11 @@ void build_vent(lv_obj_t *col) {
   s_vLock = ui_icons::lock(s_vCard, 26, c(WARN));
   lv_obj_align(s_vLock, LV_ALIGN_BOTTOM_RIGHT, -15 + 5, -15 + 4);
   lv_obj_add_flag(s_vLock, LV_OBJ_FLAG_HIDDEN);
+
+  // Running sign, same place as the 냉난방 card's (moved left of the lock while locked).
+  s_vRun = make_run_row(s_vCard, &s_vRunDot, &s_vRunText);
+  lv_obj_align(s_vRun, LV_ALIGN_BOTTOM_RIGHT, -12, -6);
+  lv_obj_add_flag(s_vRun, LV_OBJ_FLAG_HIDDEN);
 
   s_vResv = make_plain(s_vCard);
   lv_obj_set_size(s_vResv, LV_SIZE_CONTENT, 24);
@@ -738,10 +777,14 @@ void change_value(int dir) {
   }
 }
 
-// OK held 2 s: the focused device ON / OFF.
+// Power key with a card framed: that device ON / OFF (user 2026-12-22, was OK held 2 s).
 void toggle_power() {
   s_editing = false;
   if (s_focus == 0) {  // 냉난방 (only called with a card framed)
+    if (!link_on() && ac_card_usable()) {  // no AIM found yet: AC on = probe, sent when it answers
+      AcController::instance().setPower(true);
+      return;
+    }
     if (!s_ac.controllable()) {
       notice(0, tr("에어컨 제어 불가 · 통신 확인", "AC not controllable · check link"));
       return;
@@ -768,6 +811,11 @@ void tick(lv_timer_t *) {
     s_lastLost = lost;
     dirty = true;
   }
+  static bool s_lastProbing = false;  // "에어컨 찾는 중..." while a probe runs
+  if (ac_probing() != s_lastProbing) {
+    s_lastProbing = !s_lastProbing;
+    dirty = true;
+  }
   if (due_popup() == 1 && shown) {
     if (!s_lostShownAt) s_lostShownAt = now ? now : 1;
     if (now - s_lostShownAt >= AIM_LOST_POPUP_S * 1000u) {
@@ -778,19 +826,8 @@ void tick(lv_timer_t *) {
     s_lostShownAt = 0;
   }
 
-  // Only with a card framed: with nothing framed, OK is the dashboards' "main screen" key.
-  if (shown && link_on() && !due_popup() && s_focus >= 0 && touch::isPressed(touch::Button::Ok)) {
-    if (!s_okDown) s_okDown = now ? now : 1;
-    if (!s_okFired && now - s_okDown >= kOkLongMs) {
-      s_okFired = true;
-      toggle_power();
-      s_lastKey = now;
-      dirty = true;
-    }
-  } else {
-    s_okDown = 0;
-    s_okFired = false;
-  }
+  // A framed card's device is switched with the power key (power_key(), main.cpp).
+  // With nothing framed, main.cpp: short OK frames a card, 2 s = main dashboard.
 
   if (shown && !s_editing && s_focus >= 0 && now - s_lastKey >= AIM_FOCUS_IDLE_S * 1000u) {
     s_focus = -1;
@@ -960,7 +997,6 @@ bool handle_key(touch::Button b) {
     if (b == Button::Ok) {
       if (pop == 1) s_lostAcked = true;
       else s_errAcked = s_ac.errorCode();
-      s_okFired = true;  // this press must not also count as OK-long
       render();
     }
     return b == Button::Ok || b == Button::Up || b == Button::Down || b == Button::Back;
@@ -968,8 +1004,8 @@ bool handle_key(touch::Button b) {
   bool used = true;
   if (s_editing) {
     switch (b) {
-      case Button::Up: move_item(-1); break;      // ▲ ▼: item
-      case Button::Down: move_item(+1); break;
+      case Button::Up: move_item(+1); break;      // ▲ ▼: item; ▲ = 온도 -> 모드 -> 바람세기 (user 2026-12-22)
+      case Button::Down: move_item(-1); break;
       case Button::Left: change_value(-1); break;  // ◀ ▶: value
       case Button::Right: change_value(+1); break;
       case Button::Ok: save_edit(); break;
@@ -978,10 +1014,10 @@ bool handle_key(touch::Button b) {
     }
   } else {
     switch (b) {
-      // Samsung link off (dash 4 without the AC): only the 환기 card.
-      case Button::Up: s_focus = link_on() ? 0 : 1; break;
+      // 삼성 연동 OFF (dash 4 without the AC): only the 환기 card. AUTO / ON with no AIM yet: the 냉난방 card too.
+      case Button::Up: s_focus = ac_card_usable() ? 0 : 1; break;
       case Button::Down: s_focus = 1; break;
-      case Button::Ok:  // nothing framed: main.cpp makes this the main dashboard
+      case Button::Ok:  // nothing framed: main.cpp short = enter_default, 2 s = main dashboard
         if (s_focus >= 0) enter_edit();
         else used = false;
         break;
@@ -998,6 +1034,21 @@ bool handle_key(touch::Button b) {
   }
   if (used) render();
   return used;
+}
+
+void enter_default() {
+  if (!s_screen || s_editing || s_focus >= 0) return;
+  s_focus = ac_card_usable() ? 0 : 1;
+  s_lastKey = lv_tick_get();
+  render();
+}
+
+bool power_key() {
+  if (!s_screen || s_focus < 0 || due_popup()) return false;
+  toggle_power();
+  s_lastKey = lv_tick_get();  // the frame stays: press again to switch it back
+  render();
+  return true;
 }
 
 }  // namespace ui_main_screen_samsung

@@ -36,6 +36,7 @@ int s_fan_level = 0;              // 0-3
 int s_fan_vsp[2] = {};            // 급기, 배기 in 0.05 V units (0 = fan not running)
 lv_obj_t *s_fan_level_labels[3] = {};  // 0 약, 1 중, 2 강
 lv_obj_t *s_lock_icon = nullptr;  // under the 급기 / 배기 labels, visible while locked
+lv_obj_t *s_fan_diag = nullptr;   // English: 2 mm left, but not while the AI table is shown
 
 // ---- style helpers (plain / row / label shared: ui_widgets.h) ----
 
@@ -338,7 +339,11 @@ void build_ventilation_card(lv_obj_t *parent) {
   // fan meters, and in AI mode the forecast panel beside them
   lv_obj_t *mid = make_row(card, LV_PCT(100), LV_PCT(100), 10);
   lv_obj_set_flex_grow(mid, 1);
-  build_fan_diagram(mid);
+  s_fan_diag = build_fan_diagram(mid);
+  // English: High / Mid / Low push the bars right; 2 mm left (user 2026-12-22).
+  // 5.0" 800x480: 2 mm = 15 px. Off while the AI table is beside the meters
+  // (High / Low would clip into the card).
+  if (ui_lang::en()) lv_obj_set_style_translate_x(s_fan_diag, -15, 0);
 
   lv_obj_t *resv = make_row(card, LV_PCT(100), 24, 6);
   lv_obj_set_flex_grow(resv, 0);
@@ -354,6 +359,7 @@ void build_ventilation_card(lv_obj_t *parent) {
 } // namespace
 
 lv_obj_t *create(lv_obj_t *parent) {
+  s_fan_diag = nullptr;
   lv_obj_t *root = make_plain(parent);
   lv_obj_set_size(root, LV_PCT(100), LV_PCT(100));
   lv_obj_set_style_bg_color(root, c(BG), 0);
@@ -469,6 +475,7 @@ void set_trend(const int values[], int count, int now_min_of_day) {
 
 void set_ai_forecast(bool show, const bool valid[6], const float value[6], int accuracy_pct, bool ready) {
   ui_ai_panel::set(s_ai, show, valid, value, accuracy_pct, ready);
+  if (s_fan_diag && ui_lang::en()) lv_obj_set_style_translate_x(s_fan_diag, show ? 0 : -15, 0);
 }
 
 // Lock icon under the 급기 / 배기 labels while the ERV is locked (잠금).

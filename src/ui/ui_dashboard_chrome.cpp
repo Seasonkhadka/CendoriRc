@@ -153,11 +153,14 @@ lv_obj_t *build_bottom_bar(lv_obj_t *parent) {
 // ---- live-data setters (main.cpp) ----
 
 void set_heater(bool on, bool running) {
+  (void)on;
   for (int i = 0; i < s_topBarCount; i++) {
     if (!s_heater_icon[i]) continue;
-    if (on || running) lv_obj_clear_flag(s_heater_icon[i], LV_OBJ_FLAG_HIDDEN);
+    // Only while the main board says 가동 (D6 / E5 function bit), not when only
+    // heater use is set (user 2026-12-22).
+    if (running) lv_obj_clear_flag(s_heater_icon[i], LV_OBJ_FLAG_HIDDEN);
     else lv_obj_add_flag(s_heater_icon[i], LV_OBJ_FLAG_HIDDEN);
-    lv_obj_set_style_opa(s_heater_icon[i], running ? LV_OPA_COVER : LV_OPA_40, 0);
+    lv_obj_set_style_opa(s_heater_icon[i], LV_OPA_COVER, 0);
   }
 }
 

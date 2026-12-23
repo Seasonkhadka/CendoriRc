@@ -44,12 +44,20 @@ bool readTimedByte(uint8_t *out, int64_t *tsUs);
 // Bind GPIO19 to UART2 TX, write, wait, then GPIO19 LOW again.
 // Only call from a D5/E5 reply - not idle.
 bool sendBytes(const uint8_t *data, size_t n);
+// Last sendBytes(): first byte handed to the UART / last bit out (esp_timer us).
+void lastTx(int64_t *startUs, int64_t *endUs);
 
 // Raw GPIO20 level, independent of whatever UART2 last decoded - for the
 // protocol provider's RX idle-state check (1 = HIGH = standard non-inverted
 // UART idle). init() logs this once right away; callers can sample it again
 // later once the bus has had time to settle.
 int rxPinLevel();
+
+// Line polarity, RX and TX together: true = inverted (RXD_INV / TXD_INV +
+// XOR 0xFF, earlier units), false = normal UART (RX idles HIGH). Call from
+// the poll() task: drops bytes already received.
+void setInverted(bool inverted);
+bool inverted();
 
 // Cumulative count of bytes actually pulled off the UART2 driver via
 // uart_read_bytes() inside uartEventTask - the lowest-level point in this

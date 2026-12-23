@@ -45,6 +45,8 @@ public:
   // AIM link in use: ON (also while waiting / searching), or AUTO and an
   // AIM was found. The AC screens and menu items follow this.
   bool enabled() const { return m_active; }
+  // AUTO, no AIM yet: a probe is running (boot, or after the AC was turned on).
+  bool probing() const { return m_probing; }
   uint8_t address() const { return m_cfg.addr; }
   bool setAddress(uint8_t addr);  // 1..15, restarts the link
   bool swingSupported() const { return m_cfg.swing; }
@@ -104,6 +106,9 @@ private:
   volatile bool m_modeDirty = false;   // link mode changed: task hands the port over
   volatile bool m_addrDirty = false;   // address changed: task restarts the client
   volatile bool m_active = false;      // AimLink::active()
+  volatile bool m_probing = false;     // AimLink::probing()
+  bool m_powerOnPending = false;       // AC on asked before the AIM was found (probe running)
+  bool m_syncLost = false;             // PLC sync lost: no AIM frames (logged once)
   uint32_t m_uiEvents = 0;
   uint16_t m_lastError = 0;
   AcErrorRecord m_hist[AIM_ERROR_HISTORY] = {};

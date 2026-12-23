@@ -550,7 +550,7 @@ KeyResult handle_key(touch::Button b) {
       return KEY_USED;  // 예약: nothing (Back drops the frame first)
     }
     case Button::Ok:
-      if (s_pick == PICK_NONE) return KEY_NOT_USED;  // OK: main dashboard, as before
+      if (s_pick == PICK_NONE) return KEY_NOT_USED;  // OK: main.cpp short = enter_default, 2 s = main dashboard
       if (s_pick == PICK_TIMER) {
         drop_pending();  // only OK on 모드 / 풍량 sends
         set_pick(PICK_NONE);
@@ -566,6 +566,18 @@ KeyResult handle_key(touch::Button b) {
     default:
       return KEY_NOT_USED;
   }
+}
+
+void enter_default() {
+  if (s_pick != PICK_NONE) return;
+  s_pickKeyMs = lv_tick_get();
+  set_pick(PICK_MODE);
+}
+
+bool has_pick() {
+  if (s_pick == PICK_NONE) return false;
+  s_pickKeyMs = lv_tick_get();  // the power key counts as a key: the frame stays
+  return true;
 }
 
 lv_obj_t *create(lv_obj_t *parent) {
@@ -726,9 +738,10 @@ void set_sensors(int pm25, int pm10, int co2, int tvoc_ppb, int co_ppm) {
 
 void set_heater(bool on, bool running) {
   if (!s_heaterIcon) return;
-  if (on || running) lv_obj_clear_flag(s_heaterIcon, LV_OBJ_FLAG_HIDDEN);
+  (void)on;  // only while the main board says 가동 (D6 / E5), not when only set (user 2026-12-22)
+  if (running) lv_obj_clear_flag(s_heaterIcon, LV_OBJ_FLAG_HIDDEN);
   else lv_obj_add_flag(s_heaterIcon, LV_OBJ_FLAG_HIDDEN);
-  lv_obj_set_style_opa(s_heaterIcon, running ? LV_OPA_COVER : LV_OPA_40, 0);
+  lv_obj_set_style_opa(s_heaterIcon, LV_OPA_COVER, 0);
 }
 
 // Lock icon under the 급기 / 배기 labels while the ERV is locked (잠금).

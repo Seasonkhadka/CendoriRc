@@ -51,6 +51,13 @@ constexpr uint8_t kAddrRTC = 0x6F;
 #define SEN_CO_OVERSAMPLE		16		// 1회 측정 당 ADC 읽기 횟수 (평균)
 #define SEN_CO_EMA_DIV			8		// 이동평균 (1/8) - ADC 잡음 제거
 
+// ---- 값 거르기 (사용자 2026-12-22: 부팅 직후 PM2.5 986, CO2 0 같은 값) ----
+#define SEN_CO2_MIN_PPM			200		// 이보다 낮은 CO2 는 버림 (바깥 공기도 약 420)
+#define SEN_CO2_MAX_PPM			10000
+#define SEN_PM_WARMUP_MS		30000	// 부팅 후 PM 값 버리는 시간 (팬 · 레이저 안정화)
+#define SEN_PM_MAX_UG			1000	// PM2012 측정 범위
+#define SEN_PM_SPIKE_UG			300		// 이보다 크고 직전의 4배 넘게 뛰면 두 번 연속일 때만
+
 // ---- Sensirion CRC-8 (poly 0x31, init 0xFF) - shared by SHT40/SGP40/
 // SCD40 only. The RTC is a plain BCD register map with no CRC at all. --
 uint8_t sensirionCrc8(const uint8_t *data, int len) {
@@ -296,7 +303,14 @@ bool readSCD40() {
     return false;
   }
 
-  s_cache.co2Ppm = (buf[0] << 8) | buf[1];
+  const int co2 = (buf[0] << 8) | buf[1];
+  // Sanity (user 2026-12-22): 0 right after boot and similar are not air.
+  if (co2 < SEN_CO2_MIN_PPM || co2 > SEN_CO2_MAX_PPM) {
+    static int s_dropped = 0;
+    if (s_dropped++ < 3) printf("[SEN] SCD40 CO2=%d ppm dropped (outside %d..%d)\n", co2, SEN_CO2_MIN_PPM, SEN_CO2_MAX_PPM);
+    return false;
+  }
+  s_cache.co2Ppm = co2;
   s_cache.co2Valid = true;
   lastSampleMs = millis();
   printf("[SEN] SCD40 CO2=%d ppm\n", s_cache.co2Ppm);
@@ -407,20 +421,95 @@ bool readCO() {
 
 constexpr uint8_t kAddrPM2012 = 0x28;
 
+// PM sanity (user 2026-12-22, e.g. PM2.5 = 986 right after boot):
+//  - nothing for SEN_PM_WARMUP_MS after boot (fan / laser settling)
+//  - each value <= SEN_PM_MAX_UG, and PM1 <= PM2.5 <= PM10 (+ 2 ug rounding)
+//  - a jump to over SEN_PM_SPIKE_UG and 4x the last value must show twice in a row
+uint32_t s_sensorStartMs = 0;
+
+// Why PM readings fail (user 2026-12-22: PM -1 long after boot, cause not in
+// the log). The first failure of each kind is printed with its values; while
+// no reading is accepted, a summary line every 60 s.
+enum PmFail { PM_NO_ANSWER, PM_BAD_FRAME, PM_BAD_STATUS, PM_WARMUP, PM_RANGE, PM_ORDER, PM_SPIKE, PM_FAIL_N };
+const char *const kPmFailName[PM_FAIL_N] = {"no I2C answer (cable / connector?)", "bad header or checksum",
+                                            "status byte not 02/80", "warm-up", "over 1000 ug",
+                                            "PM1 <= PM2.5 <= PM10 broken", "jump, waiting for a second reading"};
+int s_pmFail[PM_FAIL_N] = {};
+bool s_pmFailShown[PM_FAIL_N] = {};
+int s_pmReads = 0;
+uint32_t s_pmSummaryMs = 0;
+char s_pmLast[64] = "";
+
+bool pmFail(PmFail why, const char *fmt = nullptr, int a = 0, int b = 0, int c = 0) {
+  s_pmFail[why]++;
+  if (fmt) snprintf(s_pmLast, sizeof(s_pmLast), fmt, a, b, c);
+  else s_pmLast[0] = 0;
+  if (!s_pmFailShown[why]) {
+    s_pmFailShown[why] = true;
+    if (why == PM_WARMUP) printf("[SEN] PM2012: readings ignored until %d s after boot (warm-up)\n", SEN_PM_WARMUP_MS / 1000);
+    else printf("[SEN] PM2012 reading rejected: %s %s\n", kPmFailName[why], s_pmLast);
+  }
+  return false;
+}
+
+// Every 60 s while nothing is accepted: how the reads went.
+void pmSummary(uint32_t now) {
+  if (s_pmSummaryMs == 0) s_pmSummaryMs = now;
+  if (now - s_pmSummaryMs < 60000) return;
+  if (!s_cache.pmValid || s_pmFail[PM_NO_ANSWER] + s_pmFail[PM_BAD_FRAME] + s_pmFail[PM_BAD_STATUS] >= s_pmReads) {
+    char line[200];
+    int pos = snprintf(line, sizeof(line), "[SEN] PM2012 last 60 s: %d reads, none accepted:", s_pmReads);
+    for (int i = 0; i < PM_FAIL_N; i++)
+      if (s_pmFail[i] && pos < (int)sizeof(line) - 40)
+        pos += snprintf(line + pos, sizeof(line) - pos, " %d %s,", s_pmFail[i], kPmFailName[i]);
+    printf("%s last %s\n", line, s_pmLast);
+  }
+  s_pmSummaryMs = now;
+  s_pmReads = 0;
+  for (int i = 0; i < PM_FAIL_N; i++) s_pmFail[i] = 0;
+}
+
+// PM sanity (user 2026-12-22, e.g. PM2.5 = 986 right after boot):
+//  - nothing for SEN_PM_WARMUP_MS after boot (fan / laser settling)
+//  - each value <= SEN_PM_MAX_UG, and PM1 <= PM2.5 <= PM10 (+ 2 ug rounding)
+//  - a jump to over SEN_PM_SPIKE_UG and 4x the last value must show twice in a row
+bool pmSane(int pm1, int pm25, int pm10) {
+  static int s_pendingSpike = -1;
+  const char *v = "PM1=%d PM2.5=%d PM10=%d";
+  if (millis() - s_sensorStartMs < SEN_PM_WARMUP_MS) return pmFail(PM_WARMUP);
+  if (pm1 > SEN_PM_MAX_UG || pm25 > SEN_PM_MAX_UG || pm10 > SEN_PM_MAX_UG) return pmFail(PM_RANGE, v, pm1, pm25, pm10);
+  if (pm1 > pm25 + 2 || pm25 > pm10 + 2) return pmFail(PM_ORDER, v, pm1, pm25, pm10);
+  if (s_cache.pmValid && pm25 > SEN_PM_SPIKE_UG && pm25 > 4 * s_cache.pm25Ug) {
+    if (s_pendingSpike < 0 || pm25 < s_pendingSpike / 2) {
+      s_pendingSpike = pm25;
+      return pmFail(PM_SPIKE, v, pm1, pm25, pm10);
+    }
+  }
+  s_pendingSpike = -1;
+  return true;
+}
+
 bool readPM2012() {
+  s_pmReads++;
+  pmSummary(millis());
   uint8_t b[32];
-  if (i2c_bus::readBytes(kAddrPM2012, b, 32) != 32) return false;
-  if (b[0] != 0x16 || b[1] != 32) return false; // header / frame length
+  if (i2c_bus::readBytes(kAddrPM2012, b, 32) != 32) return pmFail(PM_NO_ANSWER);
+  if (b[0] != 0x16 || b[1] != 32) return pmFail(PM_BAD_FRAME, "(bytes 0-1: %02X %02X)", b[0], b[1]);
 
   uint8_t chk = 0;
   for (int i = 0; i < 31; i++) chk ^= b[i];
-  if (chk != b[31]) return false;
+  if (chk != b[31]) return pmFail(PM_BAD_FRAME, "(checksum %02X, got %02X)", chk, b[31]);
 
-  if (b[2] != 0x02 && b[2] != 0x80) return false; // 0x01 closed, 0x07 alarm -> reject
+  if (b[2] != 0x02 && b[2] != 0x80) return pmFail(PM_BAD_STATUS, "(status %02X)", b[2]);  // 0x01 closed, 0x07 alarm
 
-  s_cache.pm1Ug = (b[7] << 8) | b[8];
-  s_cache.pm25Ug = (b[9] << 8) | b[10];
-  s_cache.pm10Ug = (b[11] << 8) | b[12];
+  const int pm1 = (b[7] << 8) | b[8];
+  const int pm25 = (b[9] << 8) | b[10];
+  const int pm10 = (b[11] << 8) | b[12];
+  if (!pmSane(pm1, pm25, pm10)) return false;
+  if (!s_cache.pmValid) printf("[SEN] PM2012 first reading accepted: PM1=%d PM2.5=%d PM10=%d\n", pm1, pm25, pm10);
+  s_cache.pm1Ug = pm1;
+  s_cache.pm25Ug = pm25;
+  s_cache.pm10Ug = pm10;
   s_cache.pmValid = true;
   return true;
 }
@@ -447,6 +536,7 @@ void init(int coAdcPin) {
   // i2c_bus::begin() is called once in main.cpp, shared with the touch IC.
   scanBus();
 
+  s_sensorStartMs = millis();
   s_coPin = coAdcPin;
   co_adc::init(s_coPin);
 

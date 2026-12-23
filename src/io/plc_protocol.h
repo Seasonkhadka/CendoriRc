@@ -41,6 +41,19 @@ void init();
 // TX 50ms, charge 100ms, RX 50ms).
 void poll();
 
+// PLC timing measurement (serial "plctime", dev build): AIM off and no PLC
+// logging, then 50 cycles of esp_timer us stamps (burst start / end, our
+// reply start / end). At the end: min / avg / max of burst length, burst end
+// -> reply start, reply length, reply end -> next burst (quiet gap) and
+// burst -> burst, plus PLC health and late replies for the same period.
+void startTimingLog();
+
+// Every received burst (also failed ones) as hex with the gap before each byte
+// in us, OK/FAIL, polarity, the bytes as received, and the inverted bytes.
+// Dev command "plcraw [on|off]".
+void setBurstLog(bool on);
+bool burstLog();
+
 struct Snapshot {
   // 0xD5 - outdoor temp/CO2 MAIN is reporting, fan-error bits
   bool hasD5 = false;

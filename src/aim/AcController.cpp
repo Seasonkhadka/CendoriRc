@@ -7,7 +7,9 @@
 #include "esp_timer.h"
 #include "freertos/task.h"
 #include "io/aim_uart.h"
+#include "io/plc_window.h"
 #include "io/rs485_link.h"
+#include "net/AimWifiLog.h"
 #include "port/nvs_util.h"
 
 using namespace aim;
@@ -31,6 +33,11 @@ RsPcPort s_pc;
 
 uint32_t nowMs() { return (uint32_t)(esp_timer_get_time() / 1000); }
 
+const char *modeName(Mode m) {
+  static const char *n[] = {"auto", "cool", "dry", "fan", "heat"};
+  return (uint8_t)m <= 4 ? n[(uint8_t)m] : "?";
+}
+
 // Every frame on the bus (AIM_LOG_FRAMES): kind, TX, RX, result.
 // Write frames start with the time in ms (same clock as the other [AIM] lines).
 void logFrame(const char *kind, const uint8_t *tx, size_t txLen, const uint8_t *rx, size_t n, uint8_t tries) {
@@ -46,16 +53,34 @@ void logFrame(const char *kind, const uint8_t *tx, size_t txLen, const uint8_t *
                     : st == modbus::Status::BadCrc    ? "crc"
                     : st == modbus::Status::Exception ? "exception"
                                                       : modbus::statusName(st);
+#if AIM_PLC_WINDOW
+  if (s_port.lastDelayMs() == -2) res = "not sent (no PLC window)";
+#endif
   if (write) printf("[AIM] %lu ms write  TX %s | RX %s | %s", (unsigned long)nowMs(), a, n ? b : "-", res);
   else printf("[AIM] %-6s TX %s | RX %s | %s", kind, a, n ? b : "-", res);
+#if AIM_WIFI_LOG
+  // TEMP 로그 확인용 와이파이: 전원/모드/풍량/설정온도 쓰기만 (폴링 hex 제외)
+  if (write && txLen >= 6 && tx[1] == 0x06) {
+    const uint16_t reg = (uint16_t)((tx[2] << 8) | tx[3]);
+    const uint16_t val = (uint16_t)((tx[4] << 8) | tx[5]);
+    if (reg == R_MODE && val <= 4)
+      AimWifiLog::add("%lu write mode %u (%s) %s", (unsigned long)nowMs(), val, modeName((Mode)val), res);
+    else if (reg == R_POWER)
+      AimWifiLog::add("%lu write power %u %s", (unsigned long)nowMs(), val, res);
+    else if (reg == R_FAN)
+      AimWifiLog::add("%lu write fan %u %s", (unsigned long)nowMs(), val, res);
+    else if (reg == R_SET)
+      AimWifiLog::add("%lu write set %u %s", (unsigned long)nowMs(), val, res);
+  }
+#endif
   if (st == modbus::Status::Exception) printf(" %02X", exc);
   if (tries) printf(" (try %u/%d)", tries + 1, AIM_TRIES);
+#if AIM_PLC_WINDOW
+  // TX end -> first RX byte (limit AIM_WINDOW_MS after our PLC reply ends)
+  const int d = s_port.lastDelayMs();
+  if (d >= 0) printf(" | reply %d ms%s", d, s_port.lastLate() ? " LATE, dropped" : "");
+#endif
   printf("\n");
-}
-
-const char *modeName(Mode m) {
-  static const char *n[] = {"auto", "cool", "dry", "fan", "heat"};
-  return (uint8_t)m <= 4 ? n[(uint8_t)m] : "?";
 }
 
 struct HistBlob {
@@ -73,6 +98,7 @@ AcController &AcController::instance() {
 void AcController::init() {
   if (m_mutex) return;
   m_mutex = xSemaphoreCreateMutex();
+  plc_window::init();
   loadCfg();
   loadHistory();
   m_cli.setAddress(m_cfg.addr);
@@ -84,7 +110,7 @@ void AcController::init() {
   xTaskCreatePinnedToCore(taskEntry, "aim", 4096, this, 5, nullptr, 0);
   printf("[AIM] Samsung link mode %s, addr %u, swing %u, purify %u%s\n", linkModeName(linkMode()), m_cfg.addr,
          m_cfg.swing, m_cfg.purify,
-         linkMode() == LinkMode::Off ? "" : ", AIM scan starts 10 s after boot, then every 30 s until found");
+         linkMode() == LinkMode::Off ? "" : ", AIM probe 10 s after boot (addresses 1..15, for 10 s), again only when the AC is turned on");
 }
 
 // ---- Settings ----
@@ -156,6 +182,13 @@ Result AcController::logResult(const char *what, int value, Result r) {
   // same form as the simulator (scenario tests): "AC mode 4", "AC set 240", "AC fan 3", "AC power 1"
   printf("[CMD] AC %s %d\n", strcmp(what, "set temp x10") == 0 ? "set" : what, value);
 #endif
+#if AIM_WIFI_LOG
+  // TEMP 로그 확인용 와이파이
+  if (!strcmp(what, "mode") && value >= 0 && value <= 4)
+    AimWifiLog::add("%lu ask mode %d (%s) -> %s", (unsigned long)nowMs(), value, modeName((Mode)value), resultName(r));
+  else if (!strcmp(what, "power") || !strcmp(what, "fan") || !strcmp(what, "set temp x10"))
+    AimWifiLog::add("%lu ask %s %d -> %s", (unsigned long)nowMs(), what, value, resultName(r));
+#endif
   return r;
 }
 
@@ -166,7 +199,19 @@ Result AcController::logResult(const char *what, int value, Result r) {
   unlock();
 
 Result AcController::setPower(bool on, Source s) {
-  AC_CALL(m_cli.setPower(on, s, nowMs()));
+  if (!m_mutex) return Result::NotReady;
+  lock();
+  // AUTO, no AIM found: turning the AC on probes again (AIM_PROBE_MS); the
+  // power-on is sent once the AIM answers (user 2026-12-22).
+  const bool probe = on && s == Source::User && linkMode() == LinkMode::Auto && !m_link->active();
+  if (probe) {
+    m_link->requestProbe();
+    m_powerOnPending = true;
+    m_probing = true;
+  }
+  const Result r = probe ? Result::NotReady : m_cli.setPower(on, s, nowMs());
+  unlock();
+  if (probe) printf("[AIM] %lu ms AC on asked, no AIM yet: probing %d s\n", (unsigned long)nowMs(), AIM_PROBE_MS / 1000);
   return logResult("power", on, r);
 }
 
@@ -299,6 +344,13 @@ void AcController::applyPortState() {
           m_cfg.addr = (uint8_t)found;
           saveCfg();
         }
+      } else if (linkMode() == LinkMode::Auto) {
+        lock();
+        const bool more = m_link->probing(nowMs());
+        if (!more) m_powerOnPending = false;
+        unlock();
+        if (more) printf("[AIM] scan: no AIM on %d..%d, probing on\n", AIM_ADDR_MIN, AIM_ADDR_MAX);
+        else printf("[AIM] probe: no AIM on %d..%d, stopped (next probe when the AC is turned on)\n", AIM_ADDR_MIN, AIM_ADDR_MAX);
       } else {
         printf("[AIM] scan: no AIM on %d..%d, next scan in %d s\n", AIM_ADDR_MIN, AIM_ADDR_MAX,
                AIM_DETECT_PERIOD_MS / 1000);
@@ -308,10 +360,28 @@ void AcController::applyPortState() {
     case AimLink::Step::None: break;
   }
   m_active = m_link->active();
+  lock();
+  m_probing = m_link->probing(nowMs());
+  unlock();
 }
 
 void AcController::taskLoop() {
   for (;;) {
+    if (plc_window::aimBlocked()) {  // "plctime" PLC measurement: AIM completely off, no log
+      vTaskDelay(pdMS_TO_TICKS(50));
+      continue;
+    }
+#if AIM_PLC_WINDOW
+    // No PLC burst for AIM_PLC_SYNC_MS: no AIM frame at all until it is back.
+    if (linkMode() != LinkMode::Off && !plc_window::synced()) {
+      if (!m_syncLost) printf("[AIM] %lu ms PLC sync lost: AIM paused\n", (unsigned long)nowMs());
+      m_syncLost = true;
+      vTaskDelay(pdMS_TO_TICKS(50));
+      continue;
+    }
+    if (m_syncLost) printf("[AIM] %lu ms PLC sync back: AIM resumes\n", (unsigned long)nowMs());
+    m_syncLost = false;
+#endif
     applyPortState();
 
     Request req;
@@ -356,6 +426,13 @@ void AcController::handleEvents(uint32_t ev, const AcState &s) {
     const bool waiting = s.link == Link::Searching || s.link == Link::NoReply;
     printf("[AIM] link %s (addr %u)%s\n", linkName(s.link), m_cfg.addr,
            s.controllable() ? ", control OK" : waiting ? ", retrying until the AIM answers" : "");
+#if AIM_WIFI_LOG
+    AimWifiLog::add("%lu link %s addr %u", (unsigned long)nowMs(), linkName(s.link), m_cfg.addr);
+#endif
+    if (s.controllable() && m_powerOnPending) {  // AC on was pressed before the AIM answered
+      m_powerOnPending = false;
+      setPower(true);
+    }
   }
   // Handheld remote: always allowed. If the AIM reports it blocked, allow it
   // again (at most every 30 s, so a write that does not stick is not spammed).
@@ -367,18 +444,57 @@ void AcController::handleEvents(uint32_t ev, const AcState &s) {
       setRemoteAllowed(true);
     }
   }
-  if ((ev & EV_VALUES) && s.everValid)
+  if ((ev & EV_VALUES) && s.everValid) {
     printf("[AIM] AC %s %s set %d.%d room %d.%d fan %u remote %u filter %u err %u type 0x%02X\n",
            s.power() ? "ON" : "OFF", modeName(s.mode()), s.setX10() / 10, s.setX10() % 10, s.roomX10() / 10,
            (s.roomX10() < 0 ? -s.roomX10() : s.roomX10()) % 10, s.fan(), s.remoteAllowed(), s.filterAlarm(),
            s.errorCode(), s.unitType());
-  if (ev & EV_APPLIED)
+#if AIM_WIFI_LOG
+    // TEMP: 모드/전원/pending이 바뀌거나 15초마다. shown vs reg 가 이번 조사 핵심.
+    {
+      static uint16_t lp, lrm, lsm, lwant;
+      static uint32_t lpend, lastMs;
+      const uint32_t now = nowMs();
+      const uint16_t pwr = s.reg[R_POWER] ? 1 : 0;
+      const uint16_t rm = s.reg[R_MODE];
+      const uint16_t sm = (uint16_t)s.mode();
+      const uint16_t wm = s.want[R_MODE];
+      const bool ch = pwr != lp || rm != lrm || sm != lsm || wm != lwant || s.pendingMask != lpend ||
+                      lastMs == 0 || now - lastMs >= 15000;
+      if (ch) {
+        lp = pwr;
+        lrm = rm;
+        lsm = sm;
+        lwant = wm;
+        lpend = s.pendingMask;
+        lastMs = now;
+        const int room = s.roomX10();
+        AimWifiLog::add("%lu AC pwr=%u shown=%s reg=%s want=%s pend=0x%lX set=%d.%d room=%d.%d fan=%u",
+                        (unsigned long)now, pwr, modeName(s.mode()),
+                        modeName((Mode)(rm <= 4 ? rm : 0)), modeName((Mode)(wm <= 4 ? wm : 0)),
+                        (unsigned long)s.pendingMask, s.setX10() / 10, s.setX10() % 10, room / 10,
+                        (room < 0 ? -room : room) % 10, s.fan());
+      }
+    }
+#endif
+  }
+  if (ev & EV_APPLIED) {
     printf("[AIM] %lu ms applied: AC %s fan %u (still pending 0x%05lX)\n", (unsigned long)nowMs(), modeName(s.mode()),
            s.fan(), (unsigned long)s.pendingMask);
-  if (ev & EV_APPLY_FAILED)
+#if AIM_WIFI_LOG
+    AimWifiLog::add("%lu applied shown=%s pend=0x%lX", (unsigned long)nowMs(), modeName(s.mode()),
+                    (unsigned long)s.pendingMask);
+#endif
+  }
+  if (ev & EV_APPLY_FAILED) {
     printf("[AIM] %lu ms apply FAILED, regs 0x%05lX%s: AC %s fan %u\n", (unsigned long)nowMs(),
            (unsigned long)s.failedMask, s.refusedMask ? " (cool<->heat refused, \"변경 불가\")" : "",
            modeName((Mode)(s.reg[R_MODE] <= 4 ? s.reg[R_MODE] : 0)), (unsigned)s.reg[R_FAN]);
+#if AIM_WIFI_LOG
+    AimWifiLog::add("%lu FAILED mask=0x%lX refused=0x%lX ac=%s", (unsigned long)nowMs(), (unsigned long)s.failedMask,
+                    (unsigned long)s.refusedMask, modeName((Mode)(s.reg[R_MODE] <= 4 ? s.reg[R_MODE] : 0)));
+#endif
+  }
   if ((ev & EV_ERROR) && s.everValid && s.errorCode() != m_lastError) {
     m_lastError = s.errorCode();
     printf("[AIM] AC error %s%u\n", m_lastError ? "E" : "cleared ", m_lastError);

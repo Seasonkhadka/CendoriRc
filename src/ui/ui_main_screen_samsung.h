@@ -14,8 +14,12 @@
  *            editing: field (AC: set temp -> mode -> fan; 환기: mode -> fan)
  *   ◀ ▶     editing: change value (fan 약 / 중 / 강 does not wrap)
  *            framed, not editing: nothing; no frame: other dashboard
- *   OK       edit the framed block         (editing: save / send)
- *   OK 2 s   framed device ON / OFF (no frame: OK = main dashboard, as elsewhere)
+ *   OK       no frame: short = frame 냉난방 (환기 only if the link is off);
+ *            framed: edit the block; editing: save / send
+ *   OK 2 s   no frame: main dashboard (main.cpp)
+ *   Power    framed (or editing): that device ON / OFF, the screen stays on
+ *            (power_key(), main.cpp). No frame: main.cpp dims the screen light
+ *            and brings it back (user 2026-12-22; OK 2 s no longer switches a device).
  *   Back     editing: cancel; framed: drop the frame
  *   Popups (통신 끊김 / 에어컨 에러): OK closes, the top-bar warning stays.
  */
@@ -64,5 +68,14 @@ bool error_popup_due();
 // Key press while this dashboard is shown. Returns true if used; false
 // lets the caller do its normal dashboard action (◀ ▶ = other dashboard).
 bool handle_key(touch::Button b);
+
+// No card framed yet: short OK on the dashboard (main.cpp) frames 냉난방,
+// or 환기 when the AC link is off.
+void enter_default();
+
+// Power key: a framed card's device ON / OFF (editing is dropped). Returns
+// false when no card is framed (or a popup is up): main.cpp then dims or
+// brightens the screen light only.
+bool power_key();
 
 }  // namespace ui_main_screen_samsung

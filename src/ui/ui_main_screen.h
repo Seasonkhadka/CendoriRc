@@ -43,4 +43,10 @@ void set_ai_forecast(bool show, const bool valid[6], const float value[6], int a
 // Returns true if the key was used.
 bool handle_key(touch::Button b);
 
+// No frame yet: short OK on the dashboard (main.cpp) starts on 모드.
+void enter_default();
+
+// A row (모드 / 풍량) is framed: the power key switches the ERV (main.cpp).
+bool has_pick();
+
 } // namespace ui_main_screen

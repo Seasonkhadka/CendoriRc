@@ -11,7 +11,8 @@
 // Today the board has one RS-485 transceiver (U10 on UART1). 기기 설정 >
 // 삼성 연동 (NVS), see AimLink.h:
 //   AUTO (default) / ON: the port is only for the AIM (8E1, Modbus master);
-//        the PC protocol never runs. AUTO scans 1..15 every 30 s until found.
+//        the PC protocol never runs. AUTO probes 1..15 for 10 s at boot and
+//        again only when the user turns the AC on (no periodic scan).
 //   OFF: PC protocol only; no AIM traffic.
 // A board with a second RS-485 port sets AIM_SHARES_PC_PORT 0 and its own pins.
 #define AIM_UART_NUM				1
@@ -28,9 +29,32 @@
 
 // ---- Start-up, scan and retry ----
 #define AIM_BOOT_DELAY_MS			10000	// after boot, before the first AIM frame (AIM boots slower than the RC)
-#define AIM_RETRY_MS				15000	// AIM silent (all tries failed): next attempt; forever
+#define AIM_RETRY_MS				15000	// port would not open: try again after this
+#define AIM_LOST_GRACE_MS			30000	// after 3 misses, keep polling this long before 통신 끊김
 #define AIM_DETECT_PERIOD_MS		30000	// scan of addresses 1..15 while no AIM answers (AUTO and ON)
 #define AIM_DETECT_TIMEOUT_MS		300		// per address in a scan
+
+// ---- PLC window (user spec 2026-12-22) ----
+// PLC cycle (main-board spec, 2400 8N1): 충전 100 ms -> main TX 50 ms -> 충전
+// 100 ms -> RC reply 50 ms -> 충전 100 ms, about every 350 ms. AIM frames go
+// only in the 충전 window right after our PLC reply ends: at most one request
+// per PLC cycle, started within AIM_WINDOW_START_MS of the reply end, and the
+// whole request + answer done by AIM_WINDOW_MS after it. A late answer is
+// dropped (the request is tried again next cycle); it is still listened for
+// (nothing sent) up to AIM_MEASURE_MS so the log shows its delay. No PLC burst
+// for AIM_PLC_SYNC_MS: no AIM frame at all until the bursts are back.
+#define AIM_PLC_WINDOW				1		// 0 = old free timing
+#define AIM_WINDOW_MS				90
+#define AIM_WINDOW_START_MS			10
+#define AIM_PLC_SYNC_MS				1000
+#define AIM_MEASURE_MS				300
+// A request waits this long for a window while PLC sync holds (site 12-22:
+// one burst every ~0.7 s and some cycles have no reply, so 1 s was too short).
+#define AIM_WINDOW_WAIT_MS			3000
+// AUTO, no AIM yet: addresses are probed for this long at boot (after
+// AIM_BOOT_DELAY_MS) and when the user turns the AC on; then nothing is sent
+// (no periodic scan). A pass already started finishes.
+#define AIM_PROBE_MS				10000
 
 // ---- Bus timing (bench: reply 95-110 ms) ----
 #define AIM_GAP_MS					250		// silence after a reply before the next request (AIM needs >= 200)
@@ -97,3 +121,7 @@
 
 // ---- Debug ----
 #define AIM_LOG_FRAMES				1		// every [AIM] tx / rx frame in hex + result (ON while bench testing)
+// TEMP 로그 확인용 와이파이 (임시). STA 붙으면 http://<설정 IP>:8080/aimlog
+// 시리얼 없이 모드 쓰기 vs AIM이 읽은 값을 보기 위함. 끝나면 이 값을 0.
+#define AIM_WIFI_LOG				1
+#define AIM_WIFI_LOG_PORT			8080

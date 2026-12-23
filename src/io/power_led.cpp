@@ -42,6 +42,8 @@ int8_t s_applied = -1;  // -1: chip not set up yet
 uint32_t s_lastTryMs = 0;
 bool s_tried = false;
 bool s_scanned = false;
+bool s_absent = false;  // U15 did not answer the boot probe: one log line, then only a quiet probe
+uint32_t s_lastProbeMs = 0;
 
 uint8_t rd(uint8_t reg) {
   uint8_t v = 0xEE;  // 0xEE in the log = no answer
@@ -55,8 +57,14 @@ void scan() {
   for (uint8_t a = 0x08; a < 0x78; a++)
     if (i2c_bus::probe(a)) printf(" 0x%02X", a);
   printf("\n");
-  printf("[LED] U15 0x30 %s, reset regs: 01h=%02X 04h=%02X 05h=%02X 37h=%02X\n",
-         i2c_bus::probe(kAddr) ? "answers" : "NOT answering", rd(kDevCon), rd(kChnEn1), rd(kChnEn2), rd(0x37));
+  if (!i2c_bus::probe(kAddr)) {
+    // Logged once (user 2026-12-22); no register reads / writes to a missing chip.
+    printf("[LED] MP3326 (0x30) not answering: power key light not used (checked again every 10 s, quietly)\n");
+    s_absent = true;
+    return;
+  }
+  printf("[LED] U15 0x30 answers, reset regs: 01h=%02X 04h=%02X 05h=%02X 37h=%02X\n", rd(kDevCon), rd(kChnEn1),
+         rd(kChnEn2), rd(0x37));
 }
 
 bool wr(uint8_t reg, uint8_t val) {
@@ -96,8 +104,16 @@ void tick() {
     s_scanned = true;
     scan();
   }
-  if (s_applied == s_want) return;
   const uint32_t now = millis();
+  if (s_absent) {  // one address probe every 10 s; nothing else is sent
+    if (now - s_lastProbeMs < 10000) return;
+    s_lastProbeMs = now;
+    if (!i2c_bus::probe(kAddr)) return;
+    s_absent = false;
+    s_applied = -1;
+    printf("[LED] MP3326 (0x30) answers now\n");
+  }
+  if (s_applied == s_want) return;
   if (s_tried && now - s_lastTryMs < 1000) return;  // failed write: retry each 1 s
   s_tried = true;
   s_lastTryMs = now;

@@ -23,8 +23,8 @@ lv_obj_t *build_bottom_bar(lv_obj_t *parent);
 void reset();
 
 // --- Top status bar ---
-// Small heater icon next to Wi-Fi while heater use is on: bright while the
-// heater is actually running, dimmed while it is only set.
+// Small heater icon next to Wi-Fi only while the main board reports the heater
+// running (D6 / E5); hidden while heater use is only set (user 2026-12-22).
 void set_heater(bool on, bool running);
 void set_wifi_connected(bool connected);                  // icon + "연결됨" / "미연결"
 void set_weather(const char *summary, float outdoor_c);    // e.g. "맑음", 22.0f

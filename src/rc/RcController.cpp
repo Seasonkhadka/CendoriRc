@@ -1068,7 +1068,7 @@ static bool devCheckD5(const uint8_t in[6], uint8_t curErr, uint8_t buf[6]) {
 #endif
 
 void RcController::handleFrame(const uint8_t frame[6]) {
-	LOGI("%02X RX: %s", frame[0], PlcService::toHex(frame, PLC::FRAME_LEN).c_str());
+	// "XX RX:" is printed by plc_protocol after the reply (no console output before the B5).
 #if RC_DEV_TOOLS
 	uint8_t checked[PLC::FRAME_LEN];
 	if( frame[0] == PLC::D5 ) {
@@ -1252,6 +1252,7 @@ bool RcController::buildReply(uint8_t header, uint8_t out[6]) {
 
 void RcController::saveSettings(const RcDto& dto, uint8_t vspSkew) {
 	SettingsBlob blob;
+	memset(&blob, 0, sizeof(blob));	// padding too: the blob is compared byte for byte below
 	blob.version = NVS_VERSION;
 	blob.mode = dto.mode;
 	blob.volume = dto.volume;
@@ -1297,6 +1298,20 @@ void RcController::saveSettings(const RcDto& dto, uint8_t vspSkew) {
 	if( nvs_open(NVS_NAMESPACE, NVS_READWRITE, &h) != ESP_OK ) {
 		LOGW("NVS open failed");
 		return;
+	}
+	// Same bytes already stored (e.g. the ERV re-sending its VSP table at boot):
+	// no write, no flash wear (user 2026-12-22).
+	{
+		SettingsBlob oldBlob;
+		PressBlob oldPress;
+		size_t n1 = sizeof(oldBlob), n2 = sizeof(oldPress);
+		if( nvs_get_blob(h, NVS_KEY, &oldBlob, &n1) == ESP_OK && n1 == sizeof(blob) &&
+			nvs_get_blob(h, NVS_PRESS_KEY, &oldPress, &n2) == ESP_OK && n2 == sizeof(press) &&
+			memcmp(&oldBlob, &blob, sizeof(blob)) == 0 && memcmp(&oldPress, &press, sizeof(press)) == 0 ) {
+			nvs_close(h);
+			LOGI("RC settings unchanged: not written");
+			return;
+		}
 	}
 	esp_err_t err = nvs_set_blob(h, NVS_KEY, &blob, sizeof(blob));
 	if( err == ESP_OK ) {

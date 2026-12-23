@@ -1089,6 +1089,10 @@ void build_wifi_main(lv_obj_t *parent) {
   lv_obj_t *ip_row = make_row(card, LV_SIZE_CONTENT, LV_SIZE_CONTENT, 6);
   make_label(ip_row, "IP:", &ui_font_sm, TEXT_SECONDARY);
   make_label(ip_row, s_wifi.ip[0] ? s_wifi.ip : "-", &ui_font_sm, TEXT_PRIMARY);
+#if AIM_WIFI_LOG
+  // TEMP 로그 확인용 와이파이 (임시)
+  make_wrap_label(card, tr("임시 로그  :8080/aimlog", "TEMP log  :8080/aimlog"), &ui_font_xs, TEXT_DIM);
+#endif
   lv_obj_t *mac_row = make_row(card, LV_SIZE_CONTENT, LV_SIZE_CONTENT, 6);
   make_label(mac_row, "MAC:", &ui_font_sm, TEXT_SECONDARY);
   make_label(mac_row, s_wifi.mac[0] ? s_wifi.mac : "-", &ui_font_sm, TEXT_PRIMARY);

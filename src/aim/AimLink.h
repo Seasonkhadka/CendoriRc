@@ -4,15 +4,16 @@
  * host tests call it with the simulator, a fake PC side and a fake clock.
  *
  * Link modes (installer setting, NVS). The PC protocol runs ONLY in OFF.
- *   AUTO (default): the port is the AIM's (8E1). AIM_BOOT_DELAY_MS after boot,
- *        and then every AIM_DETECT_PERIOD_MS until one answers, addresses
- *        1..15 are scanned (saved address first) - whatever the saved
- *        settings say; nothing is sent in between. A found AIM keeps the port
- *        for good (its address is saved): silent -> "no reply", retried every
- *        AIM_RETRY_MS, never handed back.
+ *   AUTO (default): the port is the AIM's (8E1). AIM_BOOT_DELAY_MS after boot
+ *        addresses 1..15 are probed (saved address first) for AIM_PROBE_MS;
+ *        no answer -> nothing is sent until requestProbe() (the user turns
+ *        the AC on), which probes for AIM_PROBE_MS again (user 2026-12-22;
+ *        before: a scan every 30 s). A found AIM keeps the port
+ *        for good (its address is saved): silent -> "no reply" after
+ *        AIM_LOST_GRACE_MS, polling never pauses, never handed back.
  *   ON : the port is the AIM's. Polling starts after the boot delay with a
- *        scan; while the AIM is silent the client retries every AIM_RETRY_MS
- *        and the scan repeats every AIM_DETECT_PERIOD_MS.
+ *        scan; while the AIM is silent the client keeps polling, and the
+ *        scan repeats every AIM_DETECT_PERIOD_MS.
  *   OFF: no AIM traffic at all; PC protocol only.
  *
  * Use, from one task ("now" = ms since boot):
@@ -61,6 +62,15 @@ public:
     m_mode = m;
     m_found = false;
     m_nextScan = 0;  // scan right away (after the boot delay)
+    m_probeReq = true;
+  }
+  // AUTO, no AIM found: probe again for AIM_PROBE_MS (next service()).
+  void requestProbe() {
+    if (m_mode == LinkMode::Auto && !m_found) m_probeReq = true;
+  }
+  // AUTO, no AIM found, a probe is running.
+  bool probing(uint32_t now) const {
+    return m_mode == LinkMode::Auto && !m_found && m_open && before(now, m_probeEnd);
   }
   LinkMode mode() const { return m_mode; }
   void restart() { m_restart = true; }
@@ -89,15 +99,19 @@ public:
         return Step::None;
       }
       m_lastAlive = now;
-      m_nextScan = now + AIM_DETECT_PERIOD_MS;  // 30 s from the start of this scan
+      m_nextScan = now + AIM_DETECT_PERIOD_MS;  // ON: 30 s from the start of this scan
+      m_probeEnd = now + AIM_PROBE_MS;          // AUTO: the boot probe
+      m_probeReq = false;
       return Step::Scan;
     }
     if (searching) {
-      if (before(now, m_nextScan)) return Step::None;
-      m_nextScan = now + AIM_DETECT_PERIOD_MS;
-      return Step::Scan;
+      if (m_probeReq) {
+        m_probeReq = false;
+        m_probeEnd = now + AIM_PROBE_MS;
+      }
+      return before(now, m_probeEnd) ? Step::Scan : Step::None;  // passes until the probe time is over
     }
-    // Client running (ON, or AUTO found): it retries every AIM_RETRY_MS itself.
+    // Client running (ON, or AUTO found): it keeps polling itself.
     trackAlive(now);
     if (m_restart) {
       m_restart = false;
@@ -192,6 +206,8 @@ private:
   bool m_restart = false;
   uint32_t m_nextOpen = 0;
   uint32_t m_nextScan = 0;
+  uint32_t m_probeEnd = 0;  // AUTO: probing until this time
+  bool m_probeReq = false;
   uint32_t m_lastAlive = 0;
   uint32_t m_aliveCount = 0;
 };

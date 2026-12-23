@@ -1,4 +1,4 @@
-#include <unity.h>
+﻿#include <unity.h>
 
 #include "../sim/AimSimulator.h"
 #include "aim/AimClient.h"
@@ -878,25 +878,30 @@ void test_auto_boot_scans_and_finds() {
   bootEnd();
 }
 
-// AUTO, no AIM: one scan every 30 s and nothing on the line in between;
-// the PC protocol never runs. The AIM appears after 3 minutes: found.
-void test_auto_scans_every_30_s_until_found() {
+// AUTO, no AIM: probed for AIM_PROBE_MS after the boot delay (whole passes),
+// then nothing on the line; the PC protocol never runs. requestProbe() (the
+// user turns the AC on) probes again and finds the AIM (user 2026-12-22).
+void test_auto_probe_then_quiet_until_asked() {
   g_sim->silent = true;
   bootStart(LinkMode::Auto);
   bootRun(AIM_BOOT_DELAY_MS + 180000);
   TEST_ASSERT_FALSE(g_link->active());
+  TEST_ASSERT_FALSE(g_link->probing(g_clock));
   TEST_ASSERT_EQUAL(0, g_pc->starts);
   TEST_ASSERT_TRUE(g_link->portOpen());
   TEST_ASSERT_EQUAL(1, g_sim->opens);
-  // only scan frames: whole scans, one per 30 s
   const int frames = (int)g_sim->frames.size();
-  TEST_ASSERT_EQUAL(0, frames % kScanFrames);
-  TEST_ASSERT_INT_WITHIN(1, 180000 / AIM_DETECT_PERIOD_MS + 1, frames / kScanFrames);
-  for (int i = 0; i + kScanFrames < frames; i += kScanFrames)
-    TEST_ASSERT_UINT32_WITHIN(500, AIM_DETECT_PERIOD_MS,
-                              g_sim->frames[i + kScanFrames].startMs - g_sim->frames[i].startMs + AIM_GAP_MS);
+  TEST_ASSERT_TRUE(frames >= kScanFrames);
+  TEST_ASSERT_EQUAL(0, frames % kScanFrames);  // whole passes only
+  // a pass started before the probe end finishes; nothing after that
+  TEST_ASSERT_TRUE(g_sim->frames.back().startMs < AIM_BOOT_DELAY_MS + AIM_PROBE_MS + 15000);
   g_sim->silent = false;
-  bootRun(g_clock + AIM_DETECT_PERIOD_MS + 15000);
+  bootRun(g_clock + 60000);
+  TEST_ASSERT_EQUAL(frames, (int)g_sim->frames.size());  // still quiet: no periodic scan
+  g_link->requestProbe();
+  TEST_ASSERT_TRUE(g_link->service(g_clock) == AimLink::Step::Scan);
+  g_link->scanDone(g_link->scan(g_cli->address()), g_clock);
+  bootRun(g_clock + 5000);
   TEST_ASSERT_TRUE(g_link->active());
   TEST_ASSERT_TRUE(st().controllable());
   TEST_ASSERT_EQUAL(0, g_sim->collisions);
@@ -1021,7 +1026,7 @@ int main(int, char **) {
   RUN_TEST(test_on_late_aim_first_frame_lost);
   RUN_TEST(test_on_aim_missing_5_min_then_back);
   RUN_TEST(test_auto_boot_scans_and_finds);
-  RUN_TEST(test_auto_scans_every_30_s_until_found);
+  RUN_TEST(test_auto_probe_then_quiet_until_asked);
   RUN_TEST(test_auto_found_then_lost_5_min_keeps_port);
   RUN_TEST(test_off_to_auto_stops_pc);
   RUN_TEST(test_off_no_aim_traffic);

@@ -16,6 +16,7 @@
 #if RC_DEV_TOOLS
 #include "dev/vec_bench.h"
 #include "io/backlight.h"
+#include "io/plc_protocol.h"
 #include "io/touch_buttons.h"
 #endif
 
@@ -314,6 +315,9 @@ void consoleTask(void*) {
 			else if( !strncmp(line, "shot", 4) && (line[4] == 0 || line[4] == ' ') ) screen_shot::command(line + 4);
 			else if( !strcmp(line, "ai table") ) ai_predict::printRule();
 			else if( !strncmp(line, "aim", 3) ) aimCommand(line);
+			else if( !strcmp(line, "plctime") ) plc_protocol::startTimingLog();  // PLC timing, AIM off, 50 cycles
+			else if( !strncmp(line, "plcraw", 6) )  // every PLC burst as hex + gaps: "plcraw", "plcraw on", "plcraw off"
+				plc_protocol::setBurstLog(strstr(line, "off") ? false : (strstr(line, "on") ? true : !plc_protocol::burstLog()));
 			else if( !strncmp(line, "bl", 2) && (line[2] == 0 || line[2] == ' ') ) blCommand(line);
 			else if( !strncmp(line, "key", 3) && (line[3] == 0 || line[3] == ' ') ) keyCommand(line);
 			else if( !strncmp(line, "vec", 3) && (line[3] == 0 || line[3] == ' ') ) vec_bench::command(line);

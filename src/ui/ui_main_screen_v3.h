@@ -56,8 +56,8 @@ void set_reservation(int type, int minutes);
 // shows "--". The Temp card follows set_indoor().
 void set_sensors(int pm25, int pm10, int co2, int tvoc_ppb, int co_ppm);
 
-// Small heater icon in the top bar while heater use is on: bright while the
-// heater is actually running, dimmed while it is only set.
+// Small heater icon in the top bar only while the main board reports the heater
+// running (D6 / E5); hidden while heater use is only set (user 2026-12-22).
 void set_heater(bool on, bool running);
 
 // Lock icon under the 급기 / 배기 labels while the ERV is locked (잠금).
@@ -77,5 +77,11 @@ void set_ai_forecast(bool show, const bool valid[6], const float value[6], int a
 // (or 30 s without a key) drops the pick first. AI mode: only the 모드 row.
 enum KeyResult { KEY_NOT_USED, KEY_USED, KEY_OPEN_TIMER };
 KeyResult handle_key(touch::Button b);
+
+// No row picked yet: short OK on the dashboard (main.cpp) starts on 모드.
+void enter_default();
+
+// A row (모드 / 풍량 / 예약) is picked: the power key switches the ERV (main.cpp).
+bool has_pick();
 
 } // namespace ui_main_screen_v3

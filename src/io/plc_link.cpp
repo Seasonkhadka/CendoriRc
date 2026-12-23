@@ -1,4 +1,5 @@
 #include "plc_link.h"
+#include "plc_window.h"
 
 #include <stdio.h>
 
@@ -46,6 +47,13 @@ volatile size_t s_ringHead = 0; // next slot the event task writes
 volatile size_t s_ringTail = 0; // next slot readTimedByte() consumes
 
 QueueHandle_t s_uartQueue = nullptr;
+
+// Line polarity (plc_protocol auto-detects it, saved in NVS). Inverted: the
+// earlier units, RX idles LOW -> RXD_INV + XOR 0xFF (TX: TXD_INV + XOR).
+// Normal: RX idles HIGH (new unit 2026-12-22) -> plain UART both ways.
+volatile bool s_inverted = true;
+uint32_t rxInverse() { return s_inverted ? UART_SIGNAL_RXD_INV : UART_SIGNAL_INV_DISABLE; }
+uint8_t lineXor() { return s_inverted ? 0xFF : 0x00; }
 
 // Diagnostic only, protocol-provider-requested: counts bytes at the
 // lowest level we have access to (right where uart_read_bytes() pulls them
@@ -130,7 +138,8 @@ void uartEventTask(void *arg) {
           int got = uart_read_bytes(UART_NUM_2, tmp, chunk, 0);
           if (got <= 0) break;
           s_uartBytesRead += (uint32_t)got;
-          for (int i = 0; i < got; i++) ringPush((uint8_t)(tmp[i] ^ 0xFF), ts);
+          const uint8_t x = lineXor();
+          for (int i = 0; i < got; i++) ringPush((uint8_t)(tmp[i] ^ x), ts);
           want -= (size_t)got;
         }
         break;
@@ -196,14 +205,30 @@ void init() {
   uart_set_pin(UART_NUM_2, UART_PIN_NO_CHANGE, kPinRx, UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE);
   // Idle is LOW, start bit HIGH on this analog line. Invert RX so the UART
   // finds byte starts. Data bits are still complemented; ringPush XORs 0xFF.
-  uart_set_line_inverse(UART_NUM_2, UART_SIGNAL_RXD_INV);
+  uart_set_line_inverse(UART_NUM_2, rxInverse());
   uart_set_rx_full_threshold(UART_NUM_2, 1);
   uart_set_rx_timeout(UART_NUM_2, 1);
   xTaskCreate(uartEventTask, "plc_uart_evt", 3072, nullptr, configMAX_PRIORITIES - 3, nullptr);
 
   printf("[PLC] RX pin idle state: %d (physical; 0 = inverted idle LOW)\n",
          gpio_get_level((gpio_num_t)kPinRx));
-  printf("[PLC] RX UART2 2400 GPIO%d RXD_INV + XOR 0xFF\n", kPinRx);
+  printf("[PLC] RX UART2 2400 GPIO%d, polarity %s until detected\n", kPinRx, s_inverted ? "inverted" : "normal");
+}
+
+void setInverted(bool inverted) {
+  s_inverted = inverted;
+  uart_set_line_inverse(UART_NUM_2, rxInverse());
+  uart_flush_input(UART_NUM_2);
+  s_ringTail = s_ringHead;  // bytes read with the other polarity are noise (same task as readTimedByte)
+}
+
+bool inverted() { return s_inverted; }
+
+static int64_t s_lastTxStartUs = 0, s_lastTxEndUs = 0;
+
+void lastTx(int64_t *startUs, int64_t *endUs) {
+  *startUs = s_lastTxStartUs;
+  *endUs = s_lastTxEndUs;
 }
 
 bool sendBytes(const uint8_t *data, size_t n) {
@@ -215,15 +240,21 @@ bool sendBytes(const uint8_t *data, size_t n) {
   // Q5 is on when GPIO19 is HIGH. UART mark/idle is HIGH, so without invert
   // the whole TX window holds Q5 on and PLC 5V / LCD die. Invert: idle LOW
   // (Q5 off), data pulses HIGH.
-  uart_set_line_inverse(UART_NUM_2, UART_SIGNAL_RXD_INV | UART_SIGNAL_TXD_INV);
+  // Normal polarity (new unit): plain UART, idle HIGH during this window (user 2026-12-22: TX follows RX).
+  uart_set_line_inverse(UART_NUM_2, s_inverted ? (UART_SIGNAL_RXD_INV | UART_SIGNAL_TXD_INV) : UART_SIGNAL_INV_DISABLE);
   uint8_t wire[64];
   if (n > sizeof(wire)) return false;
-  for (size_t i = 0; i < n; i++) wire[i] = (uint8_t)(data[i] ^ 0xFF);
+  const uint8_t x = lineXor();
+  for (size_t i = 0; i < n; i++) wire[i] = (uint8_t)(data[i] ^ x);
+  const int64_t txStartUs = esp_timer_get_time();
   int wrote = uart_write_bytes(UART_NUM_2, wire, n);
   esp_err_t done = uart_wait_tx_done(UART_NUM_2, pdMS_TO_TICKS(100));
   int64_t txEndUs = esp_timer_get_time();
+  s_lastTxStartUs = txStartUs;
+  s_lastTxEndUs = txEndUs;
+  plc_window::replyEnded(txEndUs);  // the AIM may use the 충전 window from now (plc_window.h)
 
-  uart_set_line_inverse(UART_NUM_2, UART_SIGNAL_RXD_INV);
+  uart_set_line_inverse(UART_NUM_2, rxInverse());
   uart_set_pin(UART_NUM_2, UART_PIN_NO_CHANGE, kPinRx, UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE);
   driveTxLow();
   vTaskDelay(pdMS_TO_TICKS(25));

@@ -22,10 +22,18 @@ public:
   size_t transact(const uint8_t *tx, size_t txLen, uint8_t *rx, size_t rxWant, uint32_t timeoutMs) override;
   void pause(uint32_t ms) override;
   bool isOpen() const { return m_open; }
+  // Last transact (AIM_PLC_WINDOW): TX end -> first RX byte in ms, -1 = no
+  // answer, -2 = no window (nothing sent); late = answered after the window.
+  int lastDelayMs() const { return m_lastDelayMs; }
+  bool lastLate() const { return m_lastLate; }
 
 private:
+  size_t transactFree(const uint8_t *tx, size_t txLen, uint8_t *rx, size_t rxWant, uint32_t timeoutMs);
+  size_t transactInWindow(const uint8_t *tx, size_t txLen, uint8_t *rx, size_t rxWant);
   Port m_p;
   bool m_open = false;
+  int m_lastDelayMs = -1;
+  bool m_lastLate = false;
 };
 
 }  // namespace aim_uart

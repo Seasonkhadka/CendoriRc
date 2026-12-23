@@ -121,6 +121,10 @@ static lv_obj_t *s_dashC = nullptr;      // light glass design
 static lv_obj_t *s_dashS = nullptr;      // dash A / B with the AC connected (PPTX 261109): right side split
 static lv_obj_t *s_settingsScreen = nullptr;
 static int s_dashIndex = 0;              // 0 = dash A, 1 = dash B, 2 = dash C, 3 = dash 4 (AC + ERV)
+static bool s_okWait = false;            // dashboard OK with nothing framed: wait for 2 s vs tap
+static bool s_okWaitLong = false;
+static uint32_t s_okWaitAt = 0;
+static constexpr uint32_t kOkMainMs = 2000;
 // Dash 4 (AC + ERV split screen even without the AC) is for development only.
 // Product: 3 dashboards; with the AC connected, A and B show the split screen.
 #if RC_DEV_TOOLS
@@ -177,6 +181,9 @@ static bool settingsIsOpen() {
 // Samsung AC connected (or its 통신 끊김 popup still due): dashboard A shows
 // the split right side. Not connected / 연동 OFF: the normal dashboard A.
 static bool samsungActive() {
+  // The AC screen is the start screen whenever 삼성 연동 is AUTO / ON, also
+  // before an AIM answered: power on its 냉난방 card probes (user 2026-12-22).
+  if (AcController::instance().linkMode() != aim::LinkMode::Off) return true;
   const auto v = ui_main_screen_samsung::link_view();
   return v == ui_main_screen_samsung::LINK_CONNECTED || v == ui_main_screen_samsung::LINK_LOST_POPUP;
 }
@@ -237,6 +244,34 @@ static void setHomeDashboard(int idx) {
   }
   printf("[UI] main dashboard -> %d\n", idx + 1);
   showToast(tr("메인 화면으로 설정", "Set as main screen"));
+}
+
+static void enterDashboard() {
+  if ((s_dashIndex <= 1 && samsungActive()) || s_dashIndex == 3)
+    ui_main_screen_samsung::enter_default();
+  else if (s_dashIndex == 0)
+    ui_main_screen::enter_default();
+  else if (s_dashIndex == 2)
+    ui_main_screen_v3::enter_default();
+}
+
+static void okWaitTick() {
+  if (!s_okWait) return;
+  if (settingsIsOpen() || !backlight::isOn()) {
+    s_okWait = false;
+    s_okWaitLong = false;
+    return;
+  }
+  if (touch::isPressed(touch::Button::Ok)) {
+    if (!s_okWaitLong && millis() - s_okWaitAt >= kOkMainMs) {
+      s_okWaitLong = true;
+      setHomeDashboard(s_dashIndex);
+    }
+    return;
+  }
+  if (!s_okWaitLong) enterDashboard();
+  s_okWait = false;
+  s_okWaitLong = false;
 }
 
 static void stepDashboard(int dir) {
@@ -534,7 +569,8 @@ static void uiRefresh(const RcDto &rc) {
  
 #if RC_DEV_TOOLS
   // 개발용만: 전원 키 LED (운전 중 빨강, AI 노랑, 흰색 LED9 함께). 제품은 항상 꺼짐.
-  power_led::setOn(rc.isRunning(), rc.uiMode() == RC::UI_AI);
+  //power_led::setOn(rc.isRunning(), rc.uiMode() == RC::UI_AI);
+  power_led::setOn(false, false);
 #endif
 
   // Fire alarm (E5 function bit): alarm popup over the current screen, screen woken up.
@@ -640,8 +676,8 @@ static void uiRefresh(const RcDto &rc) {
   showTopStatus(rc.uiMode() == RC::UI_AI);
 
   if (rc.rxMask & RC::RX_D5) {
-    ui_dashboard_chrome::set_weather(tr("외기", "Outdoor"), (float)rc.outdoorTemp);
-    ui_main_screen_v3::set_weather(tr("외기", "Outdoor"), (float)rc.outdoorTemp);
+    ui_dashboard_chrome::set_weather(tr("실외 ", "Outdoor"), (float)rc.outdoorTemp);
+    ui_main_screen_v3::set_weather(tr("실외 ", "Outdoor"), (float)rc.outdoorTemp);
   }
   ui_settings_screen::set_state(rc);
 }
@@ -722,39 +758,51 @@ static void onLanguageChanged() {
 // together (either first) can set the fan to 0 instead (appLoop).
 static bool s_settingPending = false;
 
+// Power key with a card / row framed on the dashboard: that device ON / OFF
+// (AC card: the AC; 환기 card or a row of dashboard A / C: the ERV). False when
+// nothing is framed (dashboard B has no frame).
+static bool powerKeyOnFrame() {
+  if ((s_dashIndex <= 1 && samsungActive()) || s_dashIndex == 3) {
+    if (!ui_main_screen_samsung::power_key()) return false;
+    printf("[KEY] Power -> framed card ON / OFF\n");
+    return true;
+  }
+  const bool framed = (s_dashIndex == 0 && ui_main_screen::has_pick()) ||
+                      (s_dashIndex == 2 && ui_main_screen_v3::has_pick());
+  if (!framed) return false;
+  const bool running = RcController::instance().getState().isRunning();
+  const bool ok = RcController::instance().setPowerState(!running);  // refused while locked
+  printf("[KEY] Power -> ERV %s%s\n", running ? "off" : "on", ok ? "" : " (refused)");
+  return true;
+}
+
 static void onButtonPress(touch::Button b) {
 #if RC_DEV_TOOLS
   dev_timing::key();  // key -> ERV latency log
 #endif
-  // Power toggles the LCD and sends the matching AHU command (any screen).
+  if (s_okWait && b != touch::Button::Ok) {
+    s_okWait = false;
+    s_okWaitLong = false;
+  }
+  // Power (any screen, user 2026-12-22): a framed card / row -> that device ON / OFF and
+  // the screen stays on. Nothing framed -> only the screen light DIM / FULL, nothing is
+  // switched. (Before: ERV + AC off with the screen off, ERV on with the screen on.)
   if (b == touch::Button::Power) {
     if (millis() < 2000) return;
-    const RcDto rc = RcController::instance().getState();
-    // Start timer waiting with the screen dim / off: first press only brings
-    // the screen back (the countdown stays); the next press starts the unit now.
-    if (rc.mode == RC::START_RESERVE && (!backlight::isOn() || backlight::isDim())) {
+    // Dark, or dimmed by a timer: the press only brings the screen back.
+    if (!backlight::isOn() || backlight::isDim()) {
+      const bool wasOff = !backlight::isOn();
       backlight::set(true);
-      return;
-    }
-    // AC linked: the key is the master switch. ERV or AC running -> both off;
-    // both off -> ERV on (the AC has its own OK 2 s).
-    const aim::AcState ac = AcController::instance().snapshot();
-    const bool acOn = ac.controllable() && ac.power();
-    // Screen off with only the AC running (ERV stop timer): wake it first.
-    if (acOn && !rc.isRunning() && !backlight::isOn()) {
-      backlight::set(true);
-      return;
-    }
-    const bool running = rc.isRunning() || acOn;
-    if (RcController::instance().setPowerState(!running)) {  // refused while locked: the AC stays too
-      if (acOn) AcController::instance().setPower(false);
-      printf("[KEY] Power -> %s\n", !running ? "ERV on" : acOn ? "all off (ERV + AC)" : "ERV off");
-      backlight::set(!running);
-      if (!running) {  // power on: always start on the user's main dashboard (메인 화면)
+      if (wasOff) {  // as power-on before: back on the user's main dashboard (메인 화면)
         s_dashIndex = homeDashboard();
         showDashboard();
       }
+      printf("[KEY] Power -> screen on\n");
+      return;
     }
+    if (!settingsIsOpen() && powerKeyOnFrame()) return;
+    backlight::setDim(true);  // dim, not off (user 2026-12-22); the next press brings it back
+    printf("[KEY] Power -> screen dim\n");
     return;
   }
 
@@ -818,8 +866,10 @@ static void onButtonPress(touch::Button b) {
     case touch::Button::Right:
       stepDashboard(+1);
       break;
-    case touch::Button::Ok:  // this dashboard becomes the main one
-      setHomeDashboard(s_dashIndex);
+    case touch::Button::Ok:  // tap: enter the card; 2 s: this dashboard is the main one
+      s_okWait = true;
+      s_okWaitLong = false;
+      s_okWaitAt = millis();
       break;
     default:
       break;
@@ -1066,6 +1116,7 @@ static void appLoop() {
 #if RC_DEV_TOOLS
   pairWaitTick();
 #endif
+  okWaitTick();
   power_led::tick();
 
   // Settings: holding an arrow on a number (ID, VSP, timer, schedule time,

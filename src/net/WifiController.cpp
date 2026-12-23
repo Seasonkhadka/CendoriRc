@@ -10,6 +10,7 @@
 #include "esp_wifi.h"
 #include "io/sensors.h"
 #include "port/esp_time.h"
+#include "AimWifiLog.h"
 #include "WifiPortal.h"
 #include "WifiService.h"
 
@@ -443,9 +444,11 @@ void WifiController::uiTick() {
 
 		// 신호 세기
 		bool connected;
+		char ip[16];
 		{
 			Guard g(m_mutex);
 			connected = m_dto.state == WIFI::CONNECTED;
+			copyStr(ip, sizeof(ip), m_dto.ip);
 		}
 		if( connected && now - m_rssiMs >= WIFI_RSSI_POLL_MS ) {
 			m_rssiMs = now;
@@ -476,6 +479,9 @@ void WifiController::uiTick() {
 			}
 			notifyUi();
 		}
+
+		// TEMP 로그 확인용 와이파이 (임시): STA IP:8080/aimlog
+		AimWifiLog::tick(connected && ip[0], ip);
 	}
 
 	if( m_refreshPending.exchange(false) && m_callback ) {
